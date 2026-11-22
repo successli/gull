@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !openedBookAtLaunch { showLibrary() }
         AppUpdater.shared.start()
+        WebServer.shared.startIfEnabled()
         Task { await LibraryStore.shared.refreshAll() }
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
@@ -55,9 +56,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
+        WebServer.shared.stop()
         LibraryStore.shared.flush()
         HighlightStore.shared.flush()
         PositionStore.shared.flush()
+    }
+
+    @objc func toggleWebServer(_ sender: Any?) {
+        WebServer.shared.toggle()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

@@ -76,6 +76,7 @@ private struct ReaderChrome: ViewModifier {
                 ForEach(InspectorMode.allCases) { PanelButton(model: model, mode: $0) }
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                WebServerToolbarButton()
                 ReadingSettingsMenu(model: model)
             }
         }
@@ -108,6 +109,96 @@ private struct PanelButton: View {
 
 extension View {
     func readerChrome(model: ReaderModel) -> some View { modifier(ReaderChrome(model: model)) }
+}
+
+/// 工具栏一键开关内置 Web Server，弹出状态与手机访问地址。
+private struct WebServerToolbarButton: View {
+    @Bindable private var server = WebServer.shared
+    @State private var showPopover = false
+    @State private var copiedURL: String?
+
+    var body: some View {
+        Button {
+            showPopover.toggle()
+        } label: {
+            Label("Web Server", systemImage: server.isRunning ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
+                .foregroundStyle(server.isRunning ? Color.green : Color.primary)
+        }
+        .help(server.isRunning ? "网页阅读服务运行中（:\(server.activePort)）" : "网页阅读服务已关闭")
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(server.isRunning ? Color.green : Color.secondary.opacity(0.4))
+                            .frame(width: 8, height: 8)
+                        Text("网页阅读服务")
+                            .font(.headline)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $server.enabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+
+                if let err = server.lastError {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                } else if server.isRunning {
+                    Text("手机在局域网或 Tailscale 下打开以下地址即可阅读，进度与高亮自动同步到本机 Gull：")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(server.accessURLs(), id: \.url) { item in
+                            HStack(spacing: 6) {
+                                Text(item.label)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 52, alignment: .leading)
+                                Text(item.url)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                Button(copiedURL == item.url ? "已复制" : "复制") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(item.url, forType: .string)
+                                    copiedURL = item.url
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+
+                    HStack {
+                        Button("在浏览器打开") {
+                            if let url = URL(string: "http://localhost:\(server.activePort)") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        Spacer()
+                        Button("设置端口…") {
+                            showPopover = false
+                            SettingsWindowController.shared.show(nil)
+                        }
+                    }
+                    .controlSize(.small)
+                } else {
+                    Text("开启后可在手机浏览器访问当前书库，支持阅读、目录、高亮与进度同步。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(14)
+            .frame(width: 310)
+        }
+    }
 }
 
 /// The toolbar's reading settings: typography for reflowable books, page zoom for PDFs.

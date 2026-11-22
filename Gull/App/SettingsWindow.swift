@@ -32,6 +32,8 @@ final class SettingsWindowController: NSWindowController {
 
 private struct SettingsView: View {
     @Bindable private var settings = ReaderSettings.shared
+    @Bindable private var server = WebServer.shared
+    @State private var portText = String(WebServer.shared.port)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -49,9 +51,60 @@ private struct SettingsView: View {
             section("Dark Theme") {
                 ThemeRow(themes: ReaderTheme.dark, selection: $settings.darkThemeId)
             }
+            Divider()
+            section("Web Server（手机网页阅读）") {
+                HStack(spacing: 12) {
+                    Toggle(server.isRunning ? "运行中（端口 \(server.activePort)）" : "已关闭", isOn: $server.enabled)
+                        .toggleStyle(.switch)
+                    Spacer()
+                    Text("端口")
+                        .foregroundStyle(.secondary)
+                    TextField("8789", text: $portText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 72)
+                        .onSubmit { applyPort() }
+                    Button("应用") { applyPort() }
+                        .disabled(UInt16(portText) == nil || UInt16(portText) == server.port)
+                }
+                if let err = server.lastError {
+                    Text(err).font(.caption).foregroundStyle(.red)
+                }
+                if server.isRunning {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(server.accessURLs(), id: \.url) { item in
+                            HStack(spacing: 8) {
+                                Text(item.label)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 58, alignment: .leading)
+                                Text(item.url)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                Spacer()
+                                Button("复制") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(item.url, forType: .string)
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
         }
         .padding(24)
-        .fixedSize()
+        .frame(width: 520)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func applyPort() {
+        if let parsed = UInt16(portText), parsed >= 1024 {
+            server.port = parsed
+        } else {
+            portText = String(server.port)
+        }
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

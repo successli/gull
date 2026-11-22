@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      var savedScheme = localStorage.getItem("color-scheme");
+      document.querySelector('meta[name="color-scheme"]').content = savedScheme || "light dark";
+    } catch (e) {}
+  </script>
+  <title>Gull</title>
+  <link rel="stylesheet" href="/mobile.css">
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- 桌面端常驻侧边栏（与 Gull macOS 左侧栏一致） -->
+    <aside id="desktop-sidebar" class="sidebar desktop-sidebar" aria-label="书库侧边栏">
+      <div class="sidebar-top">
+        <span class="sidebar-app-title">Gull</span>
+        <button id="desktop-refresh-btn" class="icon-btn small" type="button" title="刷新书库" aria-label="刷新书库">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+      </div>
+      <div id="desktop-sidebar-list" class="sidebar-scroll"></div>
+      <div class="sidebar-bottom">
+        <button id="desktop-sort-btn" class="icon-btn small" type="button" title="切换排序（名称 / 时间）" aria-label="切换排序">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
+        </button>
+        <div class="filter-pill">
+          <svg class="filter-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+          <input id="desktop-filter" type="search" placeholder="Filter" autocomplete="off">
+        </div>
+      </div>
+    </aside>
+
+    <!-- 主阅读区（与 Gull macOS 右侧阅读视图一致） -->
+    <div class="main-pane">
+      <header id="reader-top-bar" class="top-bar">
+        <div class="bar-left">
+          <button id="sidebar-toggle-btn" class="icon-btn" type="button" aria-label="切换书库侧边栏" aria-expanded="false" aria-controls="mobile-drawer">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+          </button>
+          <div class="title-stack">
+            <span id="reader-book-title" class="book-heading">Gull</span>
+            <span id="reader-chapter-title" class="chapter-subheading"></span>
+          </div>
+        </div>
+
+        <div class="bar-right">
+          <!-- 与 Gull macOS 一致的玻璃胶囊工具组：目录 / 高亮 / 搜索 -->
+          <div class="glass-capsule" role="toolbar" aria-label="阅读器工具">
+            <button id="btn-toc" class="capsule-btn" type="button" popovertarget="inspector-popover" data-mode="toc" aria-label="目录" title="目录">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg>
+            </button>
+            <button id="btn-highlights" class="capsule-btn" type="button" popovertarget="inspector-popover" data-mode="highlights" aria-label="高亮" title="高亮">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            </button>
+            <button id="btn-search" class="capsule-btn" type="button" popovertarget="inspector-popover" data-mode="search" aria-label="书内搜索" title="书内搜索">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </button>
+          </div>
+          <button class="aa-capsule" type="button" popovertarget="settings-popover" aria-label="排版与主题" title="排版与主题">
+            <span>AA</span>
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 4.5 6 7.5 9 4.5"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- 空状态（未选书时；手机端自动展示书库抽屉） -->
+      <section id="empty-reader" class="empty-reader">
+        <div class="empty-inner">
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          </div>
+          <p class="empty-title" id="empty-title">选择一本书开始阅读</p>
+          <p class="empty-desc" id="empty-desc">所有书库、阅读进度与高亮均维护在服务端 Gull 中。</p>
+          <button id="open-library-btn" class="primary-btn" type="button">打开书库</button>
+        </div>
+      </section>
+
+      <!-- 正文阅读舞台 -->
+      <main id="reader-stage" class="reader-stage" hidden>
+        <article id="reader-content" class="book-content"></article>
+
+        <div id="pdf-stage" class="pdf-stage" hidden>
+          <div class="pdf-card">
+            <p id="pdf-title" class="pdf-title"></p>
+            <p class="pdf-hint">手机端建议点击下方按钮在 Safari 原生 PDF 阅读器中打开，支持双指缩放与原生目录。</p>
+            <div class="pdf-actions">
+              <a id="pdf-open-link" class="primary-btn" target="_blank" rel="noopener">打开原生 PDF</a>
+              <button id="pdf-finish-btn" class="ghost-btn" type="button">标记已读</button>
+            </div>
+          </div>
+          <iframe id="pdf-frame" class="pdf-frame" title="PDF 预览"></iframe>
+        </div>
+      </main>
+
+      <!-- 底部紧凑进度条 -->
+      <footer id="reader-bottom-bar" class="bottom-bar" hidden>
+        <div class="progress-row">
+          <span id="progress-label" class="progress-label">0%</span>
+          <input id="progress-slider" class="progress-slider" type="range" min="0" max="100" step="1" value="0" aria-label="阅读进度">
+          <span id="sync-badge" class="sync-badge">已同步</span>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 划词高亮悬浮条 -->
+  <div id="selection-bar" class="selection-bar" hidden>
+    <button id="add-highlight-btn" class="selection-action" type="button">高亮选中文字</button>
+  </div>
+
+  <!-- 手机端书库侧滑抽屉（严格遵循 navigation-drawer 规范） -->
+  <dialog class="Drawer" id="mobile-drawer" aria-label="书库侧边栏">
+    <div class="Drawer-scroller">
+      <aside class="Drawer-sheet sidebar">
+        <div class="sidebar-top">
+          <span class="sidebar-app-title">Gull</span>
+          <div class="bar-right">
+            <button id="mobile-refresh-btn" class="icon-btn small" type="button" title="刷新书库" aria-label="刷新书库">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            </button>
+            <button id="drawer-close" class="icon-btn small" type="button" aria-label="关闭书库" autofocus>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="mobile-sidebar-list" class="sidebar-scroll"></div>
+        <div class="sidebar-bottom">
+          <button id="mobile-sort-btn" class="icon-btn small" type="button" title="切换排序" aria-label="切换排序">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
+          </button>
+          <div class="filter-pill">
+            <svg class="filter-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+            <input id="mobile-filter" type="search" placeholder="Filter" autocomplete="off">
+          </div>
+        </div>
+      </aside>
+    </div>
+  </dialog>
+
+  <!-- Inspector Popover（目录 / 高亮 / 书内搜索，对应 Gull 右上角三键弹窗） -->
+  <div id="inspector-popover" popover="auto" class="gull-popover inspector-popover" aria-label="目录、高亮与搜索">
+    <div class="inspector-head">
+      <div class="segmented" id="inspector-tabs" role="tablist">
+        <button type="button" data-mode="toc" class="seg-btn is-active" role="tab">目录</button>
+        <button type="button" data-mode="highlights" class="seg-btn" role="tab">高亮 <span id="hl-count">0</span></button>
+        <button type="button" data-mode="search" class="seg-btn" role="tab">搜索</button>
+      </div>
+    </div>
+    <div id="inspector-search-box" class="inspector-search-box" hidden>
+      <input id="inbook-search-input" type="search" placeholder="搜索本书正文…" autocomplete="off">
+    </div>
+    <div class="inspector-body">
+      <ul id="toc-list" class="inspector-list"></ul>
+      <ul id="highlights-list" class="inspector-list" hidden></ul>
+      <ul id="search-results-list" class="inspector-list" hidden></ul>
+    </div>
+    <div class="inspector-foot">
+      <button id="book-pin-btn" class="ghost-btn" type="button">置顶本书</button>
+      <button id="book-finish-btn" class="ghost-btn" type="button">标记已读</button>
+    </div>
+  </div>
+
+  <!-- AA 排版与主题设置 Popover -->
+  <div id="settings-popover" popover="auto" class="gull-popover settings-popover" aria-label="排版与主题">
+    <div class="popover-section">
+      <div class="popover-label">外观模式</div>
+      <div class="segmented" id="scheme-control" role="radiogroup" aria-label="外观模式">
+        <button type="button" data-scheme="system" class="seg-btn">Auto</button>
+        <button type="button" data-scheme="light" class="seg-btn">Light</button>
+        <button type="button" data-scheme="dark" class="seg-btn">Dark</button>
+      </div>
+    </div>
+
+    <div class="popover-section">
+      <div class="popover-label">主题纸张</div>
+      <div id="theme-swatches" class="theme-swatches"></div>
+    </div>
+
+    <div class="popover-section">
+      <div class="popover-label">字号 <span id="font-size-val">17px</span></div>
+      <div class="stepper-row">
+        <button id="font-dec" class="step-btn" type="button" aria-label="减小字号">A-</button>
+        <input id="font-size-slider" type="range" min="13" max="24" step="1" value="17" aria-label="字号">
+        <button id="font-inc" class="step-btn" type="button" aria-label="增大字号">A+</button>
+      </div>
+    </div>
+
+    <div class="popover-section">
+      <div class="popover-label">行高</div>
+      <div class="segmented" id="line-height-control">
+        <button type="button" data-lh="1.4" class="seg-btn">Compact</button>
+        <button type="button" data-lh="1.8" class="seg-btn">Normal</button>
+        <button type="button" data-lh="2.2" class="seg-btn">Relaxed</button>
+      </div>
+    </div>
+
+    <div class="popover-section">
+      <div class="popover-label">字体</div>
+      <div class="segmented" id="font-family-control">
+        <button type="button" data-font="charter" class="seg-btn">Charter</button>
+        <button type="button" data-font="system" class="seg-btn">System</button>
+        <button type="button" data-font="inter" class="seg-btn">Inter</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="/mobile.js"></script>
+</body>
+</html>

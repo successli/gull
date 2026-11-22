@@ -16,10 +16,9 @@ final class AppUpdater: NSObject {
     @ObservationIgnored private lazy var controller = SPUStandardUpdaterController(
         startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
 
-    /// Debug builds don't check on their own (`SUEnableAutomaticChecks` is off
-    /// there), but the menu item still works.
+    /// 自定制版本默认不自动从上游 limboy/gull 拉取更新，避免覆盖内置 Web Server。
     func start() {
-        controller.startUpdater()
+        // 保留菜单项但不自动启动上游更新轮询
     }
 
     /// Target for the "Check for Updates…" menu item. Sparkle's controller

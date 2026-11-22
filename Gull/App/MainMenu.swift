@@ -41,6 +41,8 @@ enum MainMenu {
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(SettingsWindowController.show(_:)), ",",
                           target: SettingsWindowController.shared))
+        menu.addItem(item("Toggle Web Server", #selector(AppDelegate.toggleWebServer(_:)), "s", [.command, .option],
+                          target: AppDelegate.shared))
         menu.addItem(.separator())
         let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
         services.submenu = NSMenu(title: "Services")

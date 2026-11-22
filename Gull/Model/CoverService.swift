@@ -35,6 +35,15 @@ actor CoverService {
         return image
     }
 
+    /// 供内置 WebServer 直接读取缓存的 JPEG 封面字节。
+    func coverData(for path: String) async -> Data? {
+        guard let key = cacheKey(path) else { return nil }
+        let file = directory.appendingPathComponent("\(key).jpg")
+        if let data = try? Data(contentsOf: file) { return data }
+        _ = await cover(for: path)
+        return try? Data(contentsOf: file)
+    }
+
     private func cacheKey(_ path: String) -> String? {
         guard let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
               values.isRegularFile == true, let size = values.fileSize, size <= BookLimits.maxBookFileSize
