@@ -174,6 +174,19 @@ struct BookRow: View {
         .contextMenu {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([book.url]) }
             Button("Open in New Window") { AppDelegate.shared.openBook(book.url) }
+            ShareLink(item: book.url) {
+                Label("Share…", systemImage: "square.and.arrow.up")
+            }
+            let apps = BookAppLauncher.availableApps(for: book.url)
+            if !apps.isEmpty {
+                Menu("Open With") {
+                    ForEach(apps, id: \.appURL) { app in
+                        Button(app.name) {
+                            BookAppLauncher.open(book.url, with: app.appURL)
+                        }
+                    }
+                }
+            }
             Divider()
             Toggle("Pin", isOn: Binding(get: { book.pinned }, set: { _ in togglePin(book.filePath) }))
             Toggle("Mark as Finished", isOn: Binding(get: { book.finished }, set: { _ in library.toggleFinished(book.filePath) }))
@@ -282,5 +295,48 @@ private struct SortMenu: View {
         .fixedSize()
         .glassEffect(.regular.interactive(), in: .circle)
         .help("Sort Books")
+    }
+}
+
+/// 枚举本机可用于打开电子书的外部应用（含微信读书、微信等常见目标 App）。
+enum BookAppLauncher {
+    struct TargetApp {
+        let name: String
+        let appURL: URL
+    }
+
+    static func availableApps(for bookURL: URL) -> [TargetApp] {
+        let selfURL = Bundle.main.bundleURL.standardizedFileURL
+        var seen = Set<URL>([selfURL])
+        var result: [TargetApp] = []
+
+        // 优先检查微信读书与微信是否安装
+        let preferredPaths = [
+            "/Applications/WeRead.app",
+            "/Applications/微信读书.app",
+            "/Applications/WeChat.app",
+            "/Applications/微信.app",
+        ]
+        for path in preferredPaths where FileManager.default.fileExists(atPath: path) {
+            let appURL = URL(fileURLWithPath: path).standardizedFileURL
+            if seen.insert(appURL).inserted {
+                let name = FileManager.default.displayName(atPath: appURL.path)
+                result.append(TargetApp(name: name, appURL: appURL))
+            }
+        }
+
+        // 补充系统登记的可打开该电子书格式的应用（如 Apple Books、Kindle、Preview 等）
+        for rawURL in NSWorkspace.shared.urlsForApplications(toOpen: bookURL) {
+            let appURL = rawURL.standardizedFileURL
+            if seen.insert(appURL).inserted {
+                let name = FileManager.default.displayName(atPath: appURL.path)
+                result.append(TargetApp(name: name, appURL: appURL))
+            }
+        }
+        return result
+    }
+
+    static func open(_ bookURL: URL, with appURL: URL) {
+        NSWorkspace.shared.open([bookURL], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
     }
 }

@@ -76,6 +76,12 @@ private struct ReaderChrome: ViewModifier {
                 ForEach(InspectorMode.allCases) { PanelButton(model: model, mode: $0) }
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                if let filePath = model.filePath {
+                    ShareLink(item: URL(fileURLWithPath: filePath)) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
+                    .help("分享书籍到微信、隔空投送或其他 App")
+                }
                 WebServerToolbarButton()
                 ReadingSettingsMenu(model: model)
             }

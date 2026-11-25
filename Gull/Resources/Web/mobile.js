@@ -1,5 +1,9 @@
 // Gull 网页阅读器（UI 复刻 Gull macOS 原生外观与交互，数据完全由服务端 Gull 维护）
 
+if ('scrollRestoration' in history) {
+  history.scrollRestoration = 'manual';
+}
+
 const DEFAULT_THEMES = {
   light: [
     { id: 'paper', name: 'Paper', isDark: false, background: '#ffffff', text: '#171717', secondary: '#717171', accent: '#007aff', border: '#e5e5e7' },
@@ -38,6 +42,11 @@ const state = {
   chapterIndex: 0,
   saveTimer: null,
   bookStyleEl: null,
+  isRestoringPosition: false,
+  positionDirty: false,
+  restoreSeq: 0,
+  sharedFileCache: { bookId: null, file: null },
+  shareBusy: false,
   prefs: {
     scheme: localStorage.getItem('color-scheme') || 'system',
     lightTheme: localStorage.getItem('gull-light-theme') || 'paper',
@@ -319,6 +328,9 @@ function createBookRow(book, depth) {
 async function openBook(bookId, pushHash = true) {
   if (state.currentBook?.id === bookId) return;
   flushPosition(true);
+  state.isRestoringPosition = true;
+  state.positionDirty = false;
+  clearTimeout(state.saveTimer);
   showToast('正在打开…');
   try {
     const book = await api(`/api/books/${bookId}/content`);
@@ -331,10 +343,13 @@ async function openBook(bookId, pushHash = true) {
     $('reader-book-title').textContent = book.title;
     $('reader-top-bar').classList.remove('is-hidden');
     $('reader-bottom-bar').classList.remove('is-hidden');
+    $('btn-share').hidden = false;
     updateBookActionButtons();
+    updateSharePopover();
     renderSidebars();
 
     if (book.format === 'pdf') {
+      state.isRestoringPosition = false;
       $('reader-content').hidden = true;
       $('reader-bottom-bar').hidden = true;
       $('pdf-stage').hidden = false;
@@ -353,6 +368,7 @@ async function openBook(bookId, pushHash = true) {
     injectBookCSS(book.css || '');
     renderAllChapters(book);
   } catch (err) {
+    state.isRestoringPosition = false;
     showToast('打开失败：' + err.message);
   }
 }
@@ -364,6 +380,22 @@ function injectBookCSS(css) {
   el.textContent = css;
   document.head.appendChild(el);
   state.bookStyleEl = el;
+}
+
+function computeRestoreTargetY(pos) {
+  if (!pos) return 0;
+  if (pos.chapterId) {
+    const sec = document.getElementById('chapter-' + pos.chapterId);
+    if (sec) {
+      const top = sec.getBoundingClientRect().top + window.scrollY;
+      return Math.max(0, Math.round(top + sec.offsetHeight * (pos.ratio || 0) - 64));
+    }
+  }
+  if (pos.progress > 0) {
+    const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    return Math.round(maxScroll * pos.progress);
+  }
+  return 0;
 }
 
 function renderAllChapters(book) {
@@ -386,22 +418,36 @@ function renderAllChapters(book) {
   interceptInternalLinks(container);
   renderInspector();
 
-  // 与 Gull App 一致：恢复到上次章节与比例，无章节锚点时回退到整书进度
-  requestAnimationFrame(() => {
-    const pos = book.position || {};
-    let targetY = 0;
-    if (pos.chapterId) {
-      const sec = document.getElementById('chapter-' + pos.chapterId);
-      if (sec) {
-        const top = sec.getBoundingClientRect().top + window.scrollY;
-        targetY = Math.max(0, top + sec.offsetHeight * (pos.ratio || 0) - 64);
-      }
-    } else if (pos.progress > 0) {
-      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-      targetY = Math.round(maxScroll * pos.progress);
-    }
-    window.scrollTo({ top: Math.round(targetY), behavior: 'instant' });
+  // 与 Gull App 一致：恢复到上次章节与比例，无章节锚点或未命中时回退到整书进度；
+  // 恢复完成前保持 isRestoringPosition=true，防止刷新或布局抖动把 0% 写回覆盖服务端进度。
+  const seq = ++state.restoreSeq;
+  state.isRestoringPosition = true;
+  state.positionDirty = false;
+  clearTimeout(state.saveTimer);
+
+  const applyRestore = () => {
+    if (seq !== state.restoreSeq) return;
+    const targetY = computeRestoreTargetY(book.position);
+    window.scrollTo({ top: targetY, behavior: 'instant' });
     updateProgressUI();
+  };
+
+  requestAnimationFrame(() => {
+    requestAnimationFrame(async () => {
+      if (seq !== state.restoreSeq) return;
+      applyRestore();
+      if (document.fonts?.ready) {
+        try {
+          await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 400))]);
+        } catch {}
+        applyRestore();
+      }
+      setTimeout(() => {
+        if (seq !== state.restoreSeq) return;
+        state.isRestoringPosition = false;
+        $('sync-badge').textContent = '已同步';
+      }, 120);
+    });
   });
 }
 
@@ -432,6 +478,7 @@ function navigateToHref(href) {
     target = scope.querySelector(`[id="${escaped}"], [name="${escaped}"]`);
   }
   (target || section)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  state.isRestoringPosition = false;
   schedulePositionSave();
 }
 
@@ -499,6 +546,8 @@ function updateProgressUI() {
 }
 
 function schedulePositionSave() {
+  if (state.isRestoringPosition) return;
+  state.positionDirty = true;
   updateProgressUI();
   $('sync-badge').textContent = '同步中…';
   clearTimeout(state.saveTimer);
@@ -507,9 +556,11 @@ function schedulePositionSave() {
 
 async function flushPosition(keepalive = false) {
   clearTimeout(state.saveTimer);
+  if (state.isRestoringPosition || !state.positionDirty) return;
   const book = state.currentBook;
   const pos = computePosition();
   if (!book || !pos) return;
+  state.positionDirty = false;
   try {
     await fetch(`/api/books/${book.id}/position`, {
       method: 'PUT',
@@ -521,12 +572,16 @@ async function flushPosition(keepalive = false) {
     if (entry) entry.progress = pos.progress;
     $('sync-badge').textContent = '已同步';
   } catch {
+    state.positionDirty = true;
     $('sync-badge').textContent = '同步失败';
   }
 }
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') flushPosition(true);
+});
+window.addEventListener('pagehide', () => {
+  flushPosition(true);
 });
 
 // ---------- 高亮渲染与创建 ----------
@@ -773,6 +828,184 @@ async function toggleBookAction(kind) {
   }
 }
 
+// ---------- 分享书籍到微信 / 微信读书等 App ----------
+
+const DEFAULT_SHARE_BTN_TEXT = '分享到微信 / 微信读书等 App';
+
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function mimeForFormat(format) {
+  const f = (format || '').toLowerCase();
+  if (f === 'epub') return 'application/epub+zip';
+  if (f === 'pdf') return 'application/pdf';
+  if (f === 'mobi' || f === 'prc') return 'application/x-mobipocket-ebook';
+  if (f === 'azw3' || f === 'azw') return 'application/vnd.amazon.ebook';
+  return 'application/octet-stream';
+}
+
+function resolveBookFileMeta(book) {
+  const entry = state.books.find((x) => x.id === book.id);
+  const format = (book.format || entry?.format || 'epub').toLowerCase();
+  const fileName = book.fileName || entry?.fileName || `${book.title || 'book'}.${format}`;
+  const fileSize = book.fileSize || entry?.fileSize || 0;
+  const fileUrl = book.fileUrl || entry?.fileUrl || `/api/books/${book.id}/file`;
+  const downloadUrl = book.downloadUrl || entry?.downloadUrl || `${fileUrl}?download=1`;
+  return { format, fileName, fileSize, fileUrl, downloadUrl };
+}
+
+function updateSharePopover() {
+  const book = state.currentBook;
+  if (!book) return;
+  const meta = resolveBookFileMeta(book);
+  $('share-book-title').textContent = book.title;
+  const sizeStr = formatBytes(meta.fileSize);
+  $('share-book-meta').textContent = [meta.format.toUpperCase(), sizeStr].filter(Boolean).join(' · ');
+  const dl = $('share-download-link');
+  dl.href = meta.downloadUrl;
+  dl.download = meta.fileName;
+
+  const btn = $('share-system-btn');
+  btn.disabled = false;
+  if (state.sharedFileCache.bookId === book.id && state.sharedFileCache.file) {
+    btn.textContent = '书籍已就绪，点此呼出系统分享';
+  } else {
+    state.sharedFileCache = { bookId: null, file: null };
+    btn.textContent = DEFAULT_SHARE_BTN_TEXT;
+  }
+}
+
+function triggerBookDownload(meta) {
+  const a = document.createElement('a');
+  a.href = meta.downloadUrl;
+  a.download = meta.fileName;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+async function fetchBookAsFile(meta, onProgress) {
+  const res = await fetch(meta.fileUrl);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const total = Number(res.headers.get('content-length') || meta.fileSize || 0);
+  const mime = res.headers.get('content-type')?.split(';')[0].trim() || mimeForFormat(meta.format);
+
+  let blob;
+  if (res.body && total > 0 && typeof onProgress === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress(Math.min(99, Math.round((loaded / total) * 100)));
+    }
+    blob = new Blob(chunks, { type: mime });
+  } else {
+    blob = await res.blob();
+  }
+  return new File([blob], meta.fileName, { type: mime || mimeForFormat(meta.format) });
+}
+
+async function invokeNativeFileShare(file, book, meta) {
+  if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
+    triggerBookDownload(meta);
+    showToast('当前浏览器不支持系统文件分享，已开始下载原书，下载后可选择微信读书或微信打开');
+    return 'fallback';
+  }
+  if (!navigator.canShare({ files: [file] })) {
+    triggerBookDownload(meta);
+    showToast('当前浏览器不支持直接分享此格式，已开始下载原书，下载后点击即可用微信读书打开');
+    return 'fallback';
+  }
+  try {
+    await navigator.share({ files: [file], title: book.title });
+    closePopover('share-popover');
+    return 'shared';
+  } catch (err) {
+    if (err?.name === 'AbortError') return 'cancelled';
+    if (err?.name === 'NotAllowedError') {
+      // 异步拉取耗时导致手势过期：缓存文件，再点一次即可 0 延迟呼出系统分享
+      return 'retry-gesture';
+    }
+    triggerBookDownload(meta);
+    showToast('无法呼出系统分享，已改为下载原书文件');
+    return 'fallback';
+  }
+}
+
+async function shareCurrentBook() {
+  const book = state.currentBook;
+  if (!book || state.shareBusy) return;
+  const meta = resolveBookFileMeta(book);
+  const btn = $('share-system-btn');
+
+  // 若已缓存，直接同步调用 navigator.share，确保不丢失用户手势
+  if (state.sharedFileCache.bookId === book.id && state.sharedFileCache.file) {
+    const outcome = await invokeNativeFileShare(state.sharedFileCache.file, book, meta);
+    if (outcome !== 'retry-gesture') {
+      btn.textContent = DEFAULT_SHARE_BTN_TEXT;
+    }
+    return;
+  }
+
+  // 非安全上下文或无 Web Share API 时直接走下载，避免白等拉取
+  if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
+    triggerBookDownload(meta);
+    showToast('已开始下载原书，下载完成后点击文件即可用微信读书或微信打开');
+    closePopover('share-popover');
+    return;
+  }
+
+  state.shareBusy = true;
+  btn.disabled = true;
+  btn.textContent = '正在准备书籍…';
+  try {
+    const file = await fetchBookAsFile(meta, (pct) => {
+      btn.textContent = `正在准备书籍 (${pct}%)…`;
+    });
+    state.sharedFileCache = { bookId: book.id, file };
+    const outcome = await invokeNativeFileShare(file, book, meta);
+    if (outcome === 'retry-gesture') {
+      btn.textContent = '书籍已就绪，点此呼出系统分享';
+      showToast('书籍已就绪，请再点一次呼出系统分享');
+    } else {
+      btn.textContent = DEFAULT_SHARE_BTN_TEXT;
+    }
+  } catch (err) {
+    showToast('准备书籍失败：' + (err?.message || '网络错误'));
+    btn.textContent = DEFAULT_SHARE_BTN_TEXT;
+  } finally {
+    state.shareBusy = false;
+    btn.disabled = false;
+  }
+}
+
+async function copyCurrentBookLink() {
+  const book = state.currentBook;
+  if (!book) return;
+  const url = `${location.origin}${location.pathname}#book/${book.id}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast('已复制本书阅读链接');
+    closePopover('share-popover');
+  } catch {
+    const input = document.createElement('input');
+    input.value = url;
+    document.body.appendChild(input);
+    input.select();
+    try { document.execCommand('copy'); showToast('已复制本书阅读链接'); } catch { showToast('复制失败'); }
+    input.remove();
+  }
+}
+
 // ---------- 手机端侧滑书库抽屉（遵循 navigation-drawer 规范） ----------
 
 const drawer = $('mobile-drawer');
@@ -899,10 +1132,13 @@ $('inbook-search-input').addEventListener('input', (e) => runInBookSearch(e.targ
 $('book-pin-btn').addEventListener('click', () => toggleBookAction('pin'));
 $('book-finish-btn').addEventListener('click', () => toggleBookAction('finish'));
 $('pdf-finish-btn').addEventListener('click', () => toggleBookAction('finish'));
+$('share-system-btn').addEventListener('click', shareCurrentBook);
+$('share-copy-link-btn').addEventListener('click', copyCurrentBookLink);
 
 $('progress-slider').addEventListener('input', (e) => {
   const book = state.currentBook;
   if (!book?.chapters?.length) return;
+  state.isRestoringPosition = false;
   const pct = Number(e.target.value) / 100;
   const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
   window.scrollTo({ top: Math.round(maxScroll * pct), behavior: 'instant' });

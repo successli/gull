@@ -255,8 +255,9 @@ final class WebServer {
             case ("GET", "res"):
                 let resPath = parts.dropFirst(2).joined(separator: "/").removingPercentEncoding ?? ""
                 return await handleResource(book, bookId: bookId, resourcePath: resPath)
-            case ("GET", "file"):
-                return handleRawFile(book, rangeHeader: req.header("range"))
+            case ("GET", "file"), ("HEAD", "file"):
+                let download = req.query["download"] == "1" || req.query["download"] == "true"
+                return maybeHead(handleRawFile(book, rangeHeader: req.header("range"), forceDownload: download), isHead: req.method == "HEAD")
             case ("PUT", "position"), ("POST", "position"):
                 return handleSavePosition(book, body: req.body)
             case ("POST", "highlights"):
@@ -290,10 +291,15 @@ final class WebServer {
             let pos = PositionStore.shared.position(for: book.filePath)
             let ext = book.url.pathExtension.lowercased()
             let folderName = book.folderPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
+            let fileSize = (try? FileManager.default.attributesOfItem(atPath: book.filePath)[.size] as? NSNumber)?.intValue ?? 0
             var item: [String: Any] = [
                 "id": id,
                 "title": book.title,
                 "format": ext,
+                "fileName": book.url.lastPathComponent,
+                "fileSize": fileSize,
+                "fileUrl": "/api/books/\(id)/file",
+                "downloadUrl": "/api/books/\(id)/file?download=1",
                 "folder": folderName,
                 "folderPath": book.folderPath ?? "",
                 "pinned": book.pinned,
@@ -347,6 +353,9 @@ final class WebServer {
             "ratio": pos?.ratio as Any,
         ]
 
+        let fileSize = (try? FileManager.default.attributesOfItem(atPath: book.filePath)[.size] as? NSNumber)?.intValue ?? 0
+        let fileName = book.url.lastPathComponent
+
         if format == .pdf {
             let hKey = HighlightStore.key(filePath: book.filePath, identifier: nil)
             let highlights = HighlightStore.shared.highlights(for: hKey).map { Self.highlightDict($0) }
@@ -354,7 +363,10 @@ final class WebServer {
                 "id": bookId,
                 "title": book.title,
                 "format": "pdf",
+                "fileName": fileName,
+                "fileSize": fileSize,
                 "fileUrl": "/api/books/\(bookId)/file",
+                "downloadUrl": "/api/books/\(bookId)/file?download=1",
                 "highlightKey": hKey,
                 "pinned": book.pinned,
                 "finished": book.finished,
@@ -385,6 +397,10 @@ final class WebServer {
                 "id": bookId,
                 "title": parsed.title.isEmpty ? book.title : parsed.title,
                 "format": format?.rawValue ?? "epub",
+                "fileName": fileName,
+                "fileSize": fileSize,
+                "fileUrl": "/api/books/\(bookId)/file",
+                "downloadUrl": "/api/books/\(bookId)/file?download=1",
                 "language": parsed.language,
                 "identifier": parsed.identifier,
                 "highlightKey": hKey,
@@ -423,7 +439,7 @@ final class WebServer {
         }
     }
 
-    private func handleRawFile(_ book: LibraryBook, rangeHeader: String?) -> HTTPResponse {
+    private func handleRawFile(_ book: LibraryBook, rangeHeader: String?, forceDownload: Bool) -> HTTPResponse {
         guard let handle = try? FileHandle(forReadingFrom: book.url),
               let attrs = try? FileManager.default.attributesOfItem(atPath: book.filePath),
               let fileSize = (attrs[.size] as? NSNumber)?.intValue else {
@@ -431,12 +447,25 @@ final class WebServer {
         }
         defer { try? handle.close() }
 
-        let mime = UTType(filenameExtension: book.url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-        let encodedName = book.url.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "book.pdf"
+        let ext = book.url.pathExtension.lowercased()
+        let mime: String
+        switch ext {
+        case "epub": mime = "application/epub+zip"
+        case "pdf": mime = "application/pdf"
+        case "mobi", "prc": mime = "application/x-mobipocket-ebook"
+        case "azw3", "azw": mime = "application/vnd.amazon.ebook"
+        default: mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+        }
+
+        let rawName = book.url.lastPathComponent
+        let encodedName = Self.encodeRFC5987(rawName)
+        let asciiFallback = Self.asciiFilenameFallback(rawName, ext: ext)
+        let disposition = forceDownload ? "attachment" : "inline"
         var headers = Self.corsHeaders()
         headers["Content-Type"] = mime
         headers["Accept-Ranges"] = "bytes"
-        headers["Content-Disposition"] = "inline; filename*=UTF-8''\(encodedName)"
+        headers["Content-Disposition"] = "\(disposition); filename=\"\(asciiFallback)\"; filename*=UTF-8''\(encodedName)"
+        headers["Access-Control-Expose-Headers"] = "Content-Disposition, Content-Length, Content-Type"
 
         if let rangeHeader, rangeHeader.hasPrefix("bytes="), fileSize > 0 {
             let spec = String(rangeHeader.dropFirst("bytes=".count)).split(separator: ",", maxSplits: 1).first.map(String.init) ?? ""
@@ -579,6 +608,29 @@ final class WebServer {
     static func bookId(for filePath: String) -> String {
         let digest = SHA256.hash(data: Data(filePath.utf8))
         return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 按 RFC 5987 编码 Content-Disposition 文件名，确保中文书名与特殊字符在各手机浏览器不乱码。
+    private static func encodeRFC5987(_ value: String) -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$&+-.^_`|~")
+        var out = ""
+        for byte in value.utf8 {
+            if let scalar = UnicodeScalar(Int(byte)), allowed.contains(scalar) {
+                out.append(Character(scalar))
+            } else {
+                out.append(String(format: "%%%02X", byte))
+            }
+        }
+        return out
+    }
+
+    /// 生成兼容旧浏览器的 ASCII 回退文件名（保留扩展名）。
+    private static func asciiFilenameFallback(_ name: String, ext: String) -> String {
+        let stem = (name as NSString).deletingPathExtension
+        let cleaned = stem.unicodeScalars.filter { $0.isASCII && CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._- ")).contains($0) }
+        let safeStem = String(String.UnicodeScalarView(cleaned)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = safeStem.isEmpty ? "book" : safeStem
+        return ext.isEmpty ? base : "\(base).\(ext)"
     }
 
     private func maybeHead(_ response: HTTPResponse, isHead: Bool) -> HTTPResponse {

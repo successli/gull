@@ -63,6 +63,9 @@
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             </button>
           </div>
+          <button id="btn-share" class="icon-capsule" type="button" popovertarget="share-popover" aria-label="分享或用微信读书打开" title="分享到微信 / 用微信读书打开" hidden>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+          </button>
           <button class="aa-capsule" type="button" popovertarget="settings-popover" aria-label="排版与主题" title="排版与主题">
             <span>AA</span>
             <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 4.5 6 7.5 9 4.5"/></svg>
@@ -92,6 +95,7 @@
             <p class="pdf-hint">手机端建议点击下方按钮在 Safari 原生 PDF 阅读器中打开，支持双指缩放与原生目录。</p>
             <div class="pdf-actions">
               <a id="pdf-open-link" class="primary-btn" target="_blank" rel="noopener">打开原生 PDF</a>
+              <button id="pdf-share-btn" class="ghost-btn" type="button" popovertarget="share-popover">分享 / 微信读书打开</button>
               <button id="pdf-finish-btn" class="ghost-btn" type="button">标记已读</button>
             </div>
           </div>
@@ -165,6 +169,20 @@
       <button id="book-pin-btn" class="ghost-btn" type="button">置顶本书</button>
       <button id="book-finish-btn" class="ghost-btn" type="button">标记已读</button>
     </div>
+  </div>
+
+  <!-- 分享 / 用微信读书等 App 打开 Popover -->
+  <div id="share-popover" popover="auto" class="gull-popover share-popover" aria-label="分享或用其他 App 打开">
+    <div class="share-head">
+      <div id="share-book-title" class="share-book-title"></div>
+      <div id="share-book-meta" class="share-book-meta"></div>
+    </div>
+    <div class="share-actions">
+      <button id="share-system-btn" class="primary-btn share-btn-full" type="button">分享到微信 / 微信读书等 App</button>
+      <a id="share-download-link" class="ghost-btn share-btn-full" download>下载原书文件</a>
+      <button id="share-copy-link-btn" class="ghost-btn share-btn-full" type="button">复制本书阅读链接</button>
+    </div>
+    <p id="share-hint" class="share-hint">呼出系统分享后，可直接选择「微信读书」导入阅读，或发送至微信「文件传输助手」再打开。</p>
   </div>
 
   <!-- AA 排版与主题设置 Popover -->
