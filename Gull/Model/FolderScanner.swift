@@ -18,7 +18,7 @@ nonisolated enum FolderScanner {
     }
 
     private static let keys: Set<URLResourceKey> = [
-        .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .creationDateKey, .contentModificationDateKey,
+        .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .creationDateKey, .contentModificationDateKey, .fileSizeKey,
     ]
 
     private static func createdAt(_ values: URLResourceValues?) -> Double {
@@ -43,7 +43,7 @@ nonisolated enum FolderScanner {
                 budget -= 1
                 node.books.append(.init(
                     filePath: entry.path, title: entry.deletingPathExtension().lastPathComponent,
-                    createdAt: createdAt(values)))
+                    createdAt: createdAt(values), fileSize: values?.fileSize))
             }
         }
 

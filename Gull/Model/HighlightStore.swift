@@ -22,16 +22,30 @@ final class HighlightStore {
     static let shared = HighlightStore()
 
     private(set) var byBook: [String: [Highlight]] = [:]
+    @ObservationIgnored private(set) var revision: UInt64 = 0
+    @ObservationIgnored private let persists: Bool
     @ObservationIgnored private lazy var saver = DebouncedSaver { [weak self] in
-        guard let self else { return }
+        guard let self, persists else { return }
         Storage.save(byBook, to: "highlights.json")
     }
 
     private init() {
+        self.persists = true
         byBook = Storage.load([String: [Highlight]].self, from: "highlights.json") ?? [:]
     }
 
-    static func key(filePath: String, identifier: String?) -> String {
+    /// 供单测构建纯内存实例，不读写磁盘 `highlights.json`。
+    init(ephemeralByBook: [String: [Highlight]] = [:]) {
+        self.persists = false
+        self.byBook = ephemeralByBook
+    }
+
+    private func scheduleSave() {
+        revision &+= 1
+        if persists { saver.schedule() }
+    }
+
+    nonisolated static func key(filePath: String, identifier: String?) -> String {
         let trimmed = identifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? filePath : "publication:\(trimmed)"
     }
@@ -46,19 +60,19 @@ final class HighlightStore {
         existing += legacy.filter { !known.contains($0.id) }
         byBook[key] = existing
         byBook[filePath] = nil
-        saver.schedule()
+        scheduleSave()
     }
 
     func add(_ highlight: Highlight, replacing removedIds: [String] = [], key: String) {
         var list = (byBook[key] ?? []).filter { !removedIds.contains($0.id) }
         list.append(highlight)
         byBook[key] = list
-        saver.schedule()
+        scheduleSave()
     }
 
     func remove(_ id: String, key: String) {
         byBook[key]?.removeAll { $0.id == id }
-        saver.schedule()
+        scheduleSave()
     }
 
     /// Applies offsets the reader relocated using the quote context.
@@ -73,10 +87,13 @@ final class HighlightStore {
             }
         }
         byBook[key] = list
-        saver.schedule()
+        scheduleSave()
     }
 
-    func flush() { saver.flush() }
+    func flush() {
+        guard persists else { return }
+        saver.flush()
+    }
 }
 
 /// Where the reader was in a book. Reflowable books anchor to a chapter and a
@@ -93,13 +110,23 @@ final class PositionStore {
     static let shared = PositionStore()
 
     private var positions: [String: ReadingPosition]
+    /// 每次进度更新单调递增，供 WebServer `/api/library` 缓存自动失效。
+    private(set) var revision: UInt64 = 0
+    private let persists: Bool
     private lazy var saver = DebouncedSaver(delay: .seconds(1)) { [weak self] in
-        guard let self else { return }
+        guard let self, persists else { return }
         Storage.save(positions, to: "positions.json")
     }
 
     private init() {
+        self.persists = true
         positions = Storage.load([String: ReadingPosition].self, from: "positions.json") ?? [:]
+    }
+
+    /// 供单测构建纯内存实例，不读写磁盘 `positions.json`。
+    init(ephemeralPositions: [String: ReadingPosition] = [:]) {
+        self.persists = false
+        self.positions = ephemeralPositions
     }
 
     func position(for path: String) -> ReadingPosition? { positions[path] }
@@ -109,8 +136,12 @@ final class PositionStore {
         var clamped = position
         clamped.progress = min(1, max(0, position.progress))
         positions[path] = clamped
-        saver.schedule()
+        revision &+= 1
+        if persists { saver.schedule() }
     }
 
-    func flush() { saver.flush() }
+    func flush() {
+        guard persists else { return }
+        saver.flush()
+    }
 }

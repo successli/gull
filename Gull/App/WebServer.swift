@@ -4,6 +4,7 @@ import Foundation
 import Network
 import Observation
 import UniformTypeIdentifiers
+import zlib
 
 /// 内置局域网／Tailscale HTTP 服务器，将 Gull 的书库、进度与高亮以网页形式提供给手机端。
 /// 数据完全由服务端 Gull 维护（LibraryStore / PositionStore / HighlightStore）。
@@ -21,7 +22,9 @@ final class WebServer {
 
     var port: UInt16 {
         didSet {
-            UserDefaults.standard.set(Int(port), forKey: Self.portKey)
+            if persistsSettings {
+                UserDefaults.standard.set(Int(port), forKey: Self.portKey)
+            }
             if isRunning && oldValue != port {
                 restart()
             }
@@ -30,7 +33,9 @@ final class WebServer {
 
     var enabled: Bool {
         didSet {
-            UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
+            if persistsSettings {
+                UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
+            }
             if enabled {
                 start()
             } else {
@@ -39,23 +44,129 @@ final class WebServer {
         }
     }
 
+    @ObservationIgnored private let libraryStore: LibraryStore
+    @ObservationIgnored private let positionStore: PositionStore
+    @ObservationIgnored private let highlightStore: HighlightStore
+    @ObservationIgnored private let defaultThemeIds: () -> (light: String, dark: String)
+    @ObservationIgnored private let persistsSettings: Bool
+
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private let queue = DispatchQueue(label: "me.limboy.gull.webserver", qos: .userInitiated)
+
+    // MARK: - 书库与解析缓存（严格控制 8 GB Mac mini 内存上限）
+
+    @ObservationIgnored private var fileSizeCache: [String: Int] = [:]
+    @ObservationIgnored private var bookIdCache: [String: String] = [:]
+    @ObservationIgnored private var bookByIdCache: [String: LibraryBook] = [:]
+    @ObservationIgnored private var bookIndexRevision: UInt64 = .max
+    @ObservationIgnored private var libraryResponseCache: CachedLibraryResponse?
+
     @ObservationIgnored private var parsedCache: [String: CachedBook] = [:]
     @ObservationIgnored private var parsedOrder: [String] = []
-    @ObservationIgnored private let maxCachedBooks = 3
+    @ObservationIgnored private let maxCachedBooks: Int
+    @ObservationIgnored private let maxCachedBytes: Int
 
-    private struct CachedBook {
+    /// 供测试观测当前已缓存书目数量与字节数。
+    var cachedBookCount: Int { parsedCache.count }
+    var cachedBookBytes: Int { parsedCache.values.reduce(0) { $0 + $1.estimatedBytes } }
+
+    private struct LibraryCacheKey: Equatable {
+        let libraryRevision: UInt64
+        let positionRevision: UInt64
+        let lightThemeId: String
+        let darkThemeId: String
+    }
+
+    private struct CachedLibraryResponse {
+        let key: LibraryCacheKey
+        let rawJSON: Data
+        var gzipJSON: Data?
+    }
+
+    private struct DynamicContentState: Equatable {
+        let pinned: Bool
+        let finished: Bool
+        let position: ReadingPosition?
+        let highlights: [Highlight]
+    }
+
+    /// 仅保留资源提供器与预序列化静态 JSON 前缀，不重复持有整本 `chapters.text`／`html` 副本以节省内存。
+    private final class CachedBook {
+        let bookId: String
+        let filePath: String
+        let titleKey: String
         let mtime: TimeInterval
-        let book: ReflowableBook
+        let fileSize: Int
+        let identifier: String
+        let highlightKey: String
+        let resources: any BookResourceProvider
+        let staticJSONPrefix: Data
+        var lastDynamicState: DynamicContentState?
+        var lastGzipBody: Data?
+
+        init(
+            bookId: String,
+            filePath: String,
+            titleKey: String,
+            mtime: TimeInterval,
+            fileSize: Int,
+            identifier: String,
+            highlightKey: String,
+            resources: any BookResourceProvider,
+            staticJSONPrefix: Data
+        ) {
+            self.bookId = bookId
+            self.filePath = filePath
+            self.titleKey = titleKey
+            self.mtime = mtime
+            self.fileSize = fileSize
+            self.identifier = identifier
+            self.highlightKey = highlightKey
+            self.resources = resources
+            self.staticJSONPrefix = staticJSONPrefix
+        }
+
+        var estimatedBytes: Int {
+            staticJSONPrefix.count + (lastGzipBody?.count ?? 0)
+        }
     }
 
     private init() {
+        self.libraryStore = .shared
+        self.positionStore = .shared
+        self.highlightStore = .shared
+        self.defaultThemeIds = { (ReaderSettings.shared.lightThemeId, ReaderSettings.shared.darkThemeId) }
+        self.persistsSettings = true
+        self.maxCachedBooks = 6
+        self.maxCachedBytes = 24 * 1024 * 1024
+
         let savedPort = UserDefaults.standard.integer(forKey: Self.portKey)
         let resolvedPort: UInt16 = (1024...65535).contains(savedPort) ? UInt16(savedPort) : Self.defaultPort
         self.port = resolvedPort
         self.activePort = resolvedPort
         self.enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
+    }
+
+    /// 供单元测试注入隔离的内存 Store，不读写 UserDefaults 或磁盘配置。
+    init(
+        libraryStore: LibraryStore,
+        positionStore: PositionStore,
+        highlightStore: HighlightStore,
+        defaultThemeIds: @escaping () -> (light: String, dark: String) = { ("paper", "night") },
+        port: UInt16 = 0,
+        maxCachedBooks: Int = 6,
+        maxCachedBytes: Int = 24 * 1024 * 1024
+    ) {
+        self.libraryStore = libraryStore
+        self.positionStore = positionStore
+        self.highlightStore = highlightStore
+        self.defaultThemeIds = defaultThemeIds
+        self.persistsSettings = false
+        self.maxCachedBooks = maxCachedBooks
+        self.maxCachedBytes = maxCachedBytes
+        self.port = port
+        self.activePort = port
+        self.enabled = false
     }
 
     func startIfEnabled() {
@@ -196,24 +307,25 @@ final class WebServer {
 
     // MARK: - 路由分发
 
-    private func handle(_ req: HTTPRequest) async -> HTTPResponse {
+    func handle(_ req: HTTPRequest) async -> HTTPResponse {
         if req.method == "OPTIONS" {
             return HTTPResponse(status: 204, reason: "No Content", headers: Self.corsHeaders(), body: Data())
         }
 
         let path = req.path
+        let acceptsGzip = HTTPCompression.acceptsGzip(req.header("accept-encoding"))
 
         // 1. 静态资源与网页壳（同时支持 GET 与 HEAD，便于北辰等探活检查）
         if req.method == "GET" || req.method == "HEAD" {
             let isHead = req.method == "HEAD"
             if path == "/" || path == "/index.html" {
-                return maybeHead(serveWebFile("mobile.html"), isHead: isHead)
+                return maybeHead(serveWebFile("mobile.html", acceptsGzip: acceptsGzip), isHead: isHead)
             }
             if path == "/mobile.css" || path == "/mobile.js" || path == "/reader.css" {
-                return maybeHead(serveWebFile(String(path.dropFirst())), isHead: isHead)
+                return maybeHead(serveWebFile(String(path.dropFirst()), acceptsGzip: acceptsGzip), isHead: isHead)
             }
             if path.hasPrefix("/fonts/") {
-                return maybeHead(serveWebFile(String(path.dropFirst())), isHead: isHead)
+                return maybeHead(serveWebFile(String(path.dropFirst()), acceptsGzip: acceptsGzip), isHead: isHead)
             }
         }
 
@@ -223,14 +335,14 @@ final class WebServer {
                 "ok": true,
                 "app": "Gull",
                 "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.4.3",
-                "booksCount": LibraryStore.shared.books.count,
+                "booksCount": libraryStore.books.count,
                 "port": Int(activePort),
-            ]), isHead: req.method == "HEAD")
+            ], acceptsGzip: acceptsGzip), isHead: req.method == "HEAD")
         }
 
         // 3. 书库列表
         if req.method == "GET" && path == "/api/library" {
-            return handleLibrary()
+            return handleLibrary(acceptsGzip: acceptsGzip)
         }
 
         // 4. 书籍接口 /api/books/<id>/...
@@ -251,7 +363,7 @@ final class WebServer {
             case ("GET", "cover"):
                 return await handleCover(book)
             case ("GET", "content"):
-                return await handleContent(book, bookId: bookId)
+                return await handleContent(book, bookId: bookId, acceptsGzip: acceptsGzip)
             case ("GET", "res"):
                 let resPath = parts.dropFirst(2).joined(separator: "/").removingPercentEncoding ?? ""
                 return await handleResource(book, bookId: bookId, resourcePath: resPath)
@@ -265,14 +377,14 @@ final class WebServer {
             case ("DELETE", "highlights") where parts.count >= 3:
                 return handleDeleteHighlight(book, highlightId: parts[2], query: req.query)
             case ("POST", "pin"):
-                LibraryStore.shared.togglePin(book.filePath)
-                LibraryStore.shared.flush()
-                let updated = LibraryStore.shared.book(at: book.filePath)
+                libraryStore.togglePin(book.filePath)
+                libraryStore.flush()
+                let updated = libraryStore.book(at: book.filePath)
                 return jsonResponse(["ok": true, "pinned": updated?.pinned ?? false])
             case ("POST", "finish"):
-                LibraryStore.shared.toggleFinished(book.filePath)
-                LibraryStore.shared.flush()
-                let updated = LibraryStore.shared.book(at: book.filePath)
+                libraryStore.toggleFinished(book.filePath)
+                libraryStore.flush()
+                let updated = libraryStore.book(at: book.filePath)
                 return jsonResponse(["ok": true, "finished": updated?.finished ?? false])
             default:
                 return HTTPResponse.jsonError(status: 404, message: "Endpoint not found")
@@ -284,14 +396,35 @@ final class WebServer {
 
     // MARK: - API 处理函数
 
-    private func handleLibrary() -> HTTPResponse {
-        let store = LibraryStore.shared
-        let items: [[String: Any]] = store.books.map { book in
-            let id = Self.bookId(for: book.filePath)
-            let pos = PositionStore.shared.position(for: book.filePath)
+    private func handleLibrary(acceptsGzip: Bool) -> HTTPResponse {
+        let themeIds = defaultThemeIds()
+        let cacheKey = LibraryCacheKey(
+            libraryRevision: libraryStore.revision,
+            positionRevision: positionStore.revision,
+            lightThemeId: themeIds.light,
+            darkThemeId: themeIds.dark
+        )
+
+        if var cached = libraryResponseCache, cached.key == cacheKey {
+            if acceptsGzip && cached.rawJSON.count >= HTTPCompression.minCompressSize {
+                if cached.gzipJSON == nil {
+                    cached.gzipJSON = HTTPCompression.gzip(cached.rawJSON)
+                    libraryResponseCache = cached
+                }
+                if let gzipData = cached.gzipJSON {
+                    return jsonDataResponse(gzipData, isGzipped: true)
+                }
+            }
+            return jsonDataResponse(cached.rawJSON, isGzipped: false)
+        }
+
+        syncBookIndexesIfNeeded()
+        let items: [[String: Any]] = libraryStore.books.map { book in
+            let id = cachedBookId(for: book.filePath)
+            let pos = positionStore.position(for: book.filePath)
             let ext = book.url.pathExtension.lowercased()
             let folderName = book.folderPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
-            let fileSize = (try? FileManager.default.attributesOfItem(atPath: book.filePath)[.size] as? NSNumber)?.intValue ?? 0
+            let fileSize = cachedFileSize(for: book)
             var item: [String: Any] = [
                 "id": id,
                 "title": book.title,
@@ -314,14 +447,14 @@ final class WebServer {
             return item
         }
 
-        let folders = Self.encodeFolders(store.folders)
-        let activeBookId = store.activePath.map { Self.bookId(for: $0) }
+        let folders = Self.encodeFolders(libraryStore.folders)
+        let activeBookId = libraryStore.activePath.map { cachedBookId(for: $0) }
 
         let themes: [String: Any] = [
             "light": ReaderTheme.light.map { Self.themeDict($0) },
             "dark": ReaderTheme.dark.map { Self.themeDict($0) },
-            "defaultLight": ReaderSettings.shared.lightThemeId,
-            "defaultDark": ReaderSettings.shared.darkThemeId,
+            "defaultLight": themeIds.light,
+            "defaultDark": themeIds.dark,
         ]
 
         var payload: [String: Any] = [
@@ -331,7 +464,17 @@ final class WebServer {
             "themes": themes,
         ]
         if let activeBookId { payload["activeBookId"] = activeBookId }
-        return jsonResponse(payload)
+
+        let rawJSON = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+        let gzipJSON: Data? = (acceptsGzip && rawJSON.count >= HTTPCompression.minCompressSize)
+            ? HTTPCompression.gzip(rawJSON)
+            : nil
+        libraryResponseCache = CachedLibraryResponse(key: cacheKey, rawJSON: rawJSON, gzipJSON: gzipJSON)
+
+        if let gzipJSON {
+            return jsonDataResponse(gzipJSON, isGzipped: true)
+        }
+        return jsonDataResponse(rawJSON, isGzipped: false)
     }
 
     private func handleCover(_ book: LibraryBook) async -> HTTPResponse {
@@ -344,21 +487,21 @@ final class WebServer {
         return HTTPResponse(status: 200, reason: "OK", headers: headers, body: data)
     }
 
-    private func handleContent(_ book: LibraryBook, bookId: String) async -> HTTPResponse {
+    private func handleContent(_ book: LibraryBook, bookId: String, acceptsGzip: Bool) async -> HTTPResponse {
         let format = BookFormat(url: book.url)
-        let pos = PositionStore.shared.position(for: book.filePath)
+        let pos = positionStore.position(for: book.filePath)
         let posDict: [String: Any] = [
             "progress": pos?.progress ?? 0,
             "chapterId": pos?.chapterId as Any,
             "ratio": pos?.ratio as Any,
         ]
 
-        let fileSize = (try? FileManager.default.attributesOfItem(atPath: book.filePath)[.size] as? NSNumber)?.intValue ?? 0
         let fileName = book.url.lastPathComponent
 
         if format == .pdf {
+            let fileSize = cachedFileSize(for: book)
             let hKey = HighlightStore.key(filePath: book.filePath, identifier: nil)
-            let highlights = HighlightStore.shared.highlights(for: hKey).map { Self.highlightDict($0) }
+            let highlights = highlightStore.highlights(for: hKey).map { Self.highlightDict($0) }
             return jsonResponse([
                 "id": bookId,
                 "title": book.title,
@@ -372,46 +515,61 @@ final class WebServer {
                 "finished": book.finished,
                 "position": posDict,
                 "highlights": highlights,
-            ])
+            ], acceptsGzip: acceptsGzip)
         }
 
         do {
-            let parsed = try await loadReflowableBook(book, bookId: bookId)
-            let hKey = HighlightStore.key(filePath: book.filePath, identifier: parsed.identifier)
-            HighlightStore.shared.migrate(from: book.filePath, to: hKey)
-            let highlights = HighlightStore.shared.highlights(for: hKey).map { Self.highlightDict($0) }
+            let cached = try await loadCachedBook(book, bookId: bookId)
+            highlightStore.migrate(from: book.filePath, to: cached.highlightKey)
+            let highlights = highlightStore.highlights(for: cached.highlightKey)
+            let dynamicState = DynamicContentState(
+                pinned: book.pinned,
+                finished: book.finished,
+                position: pos,
+                highlights: highlights
+            )
 
-            let chapters: [[String: Any]] = parsed.chapters.map { ch in
-                [
-                    "id": ch.id,
-                    "href": ch.href,
-                    "html": ch.html,
-                    "styleScope": ch.styleScope,
-                    "bodyClasses": ch.bodyClasses,
-                ]
+            // 动态字段未变更且客户端接受 gzip 时，直接零拷贝返回已缓存 gzip 响应
+            if acceptsGzip,
+               cached.lastDynamicState == dynamicState,
+               let cachedGzip = cached.lastGzipBody {
+                return jsonDataResponse(cachedGzip, isGzipped: true)
             }
 
-            let toc = Self.encodeToc(parsed.toc)
-
-            return jsonResponse([
-                "id": bookId,
-                "title": parsed.title.isEmpty ? book.title : parsed.title,
-                "format": format?.rawValue ?? "epub",
-                "fileName": fileName,
-                "fileSize": fileSize,
-                "fileUrl": "/api/books/\(bookId)/file",
-                "downloadUrl": "/api/books/\(bookId)/file?download=1",
-                "language": parsed.language,
-                "identifier": parsed.identifier,
-                "highlightKey": hKey,
-                "css": parsed.css,
-                "toc": toc,
-                "chapters": chapters,
+            // 仅序列化极小的动态尾部并与预序列化静态前缀拼接，避免重复组装和序列化整本书章节
+            let dynamicObj: [String: Any] = [
                 "pinned": book.pinned,
                 "finished": book.finished,
                 "position": posDict,
-                "highlights": highlights,
-            ])
+                "highlights": highlights.map { Self.highlightDict($0) },
+            ]
+            let dynamicData = try JSONSerialization.data(withJSONObject: dynamicObj)
+            var fullJSON = Data(capacity: cached.staticJSONPrefix.count + dynamicData.count)
+            fullJSON.append(cached.staticJSONPrefix)
+            fullJSON.append(UInt8(ascii: ","))
+            fullJSON.append(dynamicData.dropFirst())
+
+            if acceptsGzip && fullJSON.count >= HTTPCompression.minCompressSize {
+                let level: Int32 = fullJSON.count >= 131_072 ? Z_BEST_SPEED : Z_DEFAULT_COMPRESSION
+                let payloadToCompress = fullJSON
+                let compressed: Data?
+                if payloadToCompress.count >= 65_536 {
+                    compressed = await Task.detached(priority: .userInitiated) {
+                        HTTPCompression.gzip(payloadToCompress, level: level)
+                    }.value
+                } else {
+                    compressed = HTTPCompression.gzip(payloadToCompress, level: level)
+                }
+
+                if let compressed {
+                    cached.lastDynamicState = dynamicState
+                    cached.lastGzipBody = compressed
+                    evictParsedCacheIfNeeded(preserving: bookId)
+                    return jsonDataResponse(compressed, isGzipped: true)
+                }
+            }
+
+            return jsonDataResponse(fullJSON, isGzipped: false)
         } catch {
             return HTTPResponse.jsonError(status: 500, message: error.localizedDescription)
         }
@@ -422,8 +580,8 @@ final class WebServer {
             return HTTPResponse.jsonError(status: 404, message: "Resource not found")
         }
         do {
-            let parsed = try await loadReflowableBook(book, bookId: bookId)
-            let provider = parsed.resources
+            let cached = try await loadCachedBook(book, bookId: bookId)
+            let provider = cached.resources
             let resource = await Task.detached(priority: .userInitiated) {
                 provider.resource(at: resourcePath)
             }.value
@@ -496,8 +654,8 @@ final class WebServer {
             chapterId: obj["chapterId"] as? String,
             ratio: (obj["ratio"] as? NSNumber)?.doubleValue
         )
-        PositionStore.shared.setPosition(pos, for: book.filePath)
-        PositionStore.shared.flush()
+        positionStore.setPosition(pos, for: book.filePath)
+        positionStore.flush()
         return jsonResponse(["ok": true, "progress": pos.progress])
     }
 
@@ -519,62 +677,238 @@ final class WebServer {
             suffix: obj["suffix"] as? String,
             createdAt: Date().timeIntervalSince1970 * 1000
         )
-        HighlightStore.shared.add(highlight, key: hKey)
-        HighlightStore.shared.flush()
+        highlightStore.add(highlight, key: hKey)
+        highlightStore.flush()
         return jsonResponse(["ok": true, "highlight": Self.highlightDict(highlight)])
     }
 
     private func handleDeleteHighlight(_ book: LibraryBook, highlightId: String, query: [String: String]) -> HTTPResponse {
         let hKey = query["key"].flatMap { $0.isEmpty ? nil : $0 }
             ?? HighlightStore.key(filePath: book.filePath, identifier: nil)
-        HighlightStore.shared.remove(highlightId, key: hKey)
-        HighlightStore.shared.flush()
+        highlightStore.remove(highlightId, key: hKey)
+        highlightStore.flush()
         return jsonResponse(["ok": true])
     }
 
-    // MARK: - 书籍解析缓存
+    // MARK: - 书籍解析与静态 JSON 预序列化缓存
 
-    private func loadReflowableBook(_ book: LibraryBook, bookId: String) async throws -> ReflowableBook {
-        let url = book.url
-        let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0
-        if let cached = parsedCache[bookId], cached.mtime == mtime {
-            return cached.book
+    private nonisolated struct ParsedStaticBook: Sendable {
+        let identifier: String
+        let highlightKey: String
+        let resources: any BookResourceProvider
+        let staticJSONPrefix: Data
+    }
+
+    private nonisolated static func parseAndSerializeStaticBook(
+        url: URL,
+        filePath: String,
+        bookId: String,
+        fallbackTitle: String,
+        fileName: String,
+        fileSize: Int
+    ) throws -> ParsedStaticBook {
+        try BookLimits.validate(url)
+        let format = BookFormat(url: url)
+        let token = "web-\(bookId)"
+        var result = format == .epub
+            ? try EPUBParser.parse(url: url, token: token)
+            : try MOBIParser.parse(url: url, token: token)
+
+        // 将 gull://app/book/<token>/res/ 重写为网页可访问的相对 API 路径
+        let gullPrefix = "gull://app/book/\(token)/res/"
+        let webPrefix = "/api/books/\(bookId)/res/"
+        for i in result.chapters.indices {
+            if result.chapters[i].html.contains(gullPrefix) {
+                result.chapters[i].html = result.chapters[i].html.replacingOccurrences(of: gullPrefix, with: webPrefix)
+            }
+        }
+        if result.css.contains(gullPrefix) {
+            result.css = result.css.replacingOccurrences(of: gullPrefix, with: webPrefix)
         }
 
-        let token = "web-\(bookId)"
-        let parsed = try await Task.detached(priority: .userInitiated) { () -> ReflowableBook in
-            try BookLimits.validate(url)
-            let format = BookFormat(url: url)
-            var result = format == .epub
-                ? try EPUBParser.parse(url: url, token: token)
-                : try MOBIParser.parse(url: url, token: token)
-            // 将 gull://app/book/<token>/res/ 重写为网页可访问的相对 API 路径
-            let gullPrefix = "gull://app/book/\(token)/res/"
-            let webPrefix = "/api/books/\(bookId)/res/"
-            for i in result.chapters.indices {
-                if result.chapters[i].html.contains(gullPrefix) {
-                    result.chapters[i].html = result.chapters[i].html.replacingOccurrences(of: gullPrefix, with: webPrefix)
-                }
-            }
-            if result.css.contains(gullPrefix) {
-                result.css = result.css.replacingOccurrences(of: gullPrefix, with: webPrefix)
-            }
-            return result
+        let hKey = HighlightStore.key(filePath: filePath, identifier: result.identifier)
+        let chapters: [[String: Any]] = result.chapters.map { ch in
+            [
+                "id": ch.id,
+                "href": ch.href,
+                "html": ch.html,
+                "styleScope": ch.styleScope,
+                "bodyClasses": ch.bodyClasses,
+            ]
+        }
+        let toc = encodeToc(result.toc)
+        let staticObj: [String: Any] = [
+            "id": bookId,
+            "title": result.title.isEmpty ? fallbackTitle : result.title,
+            "format": format?.rawValue ?? "epub",
+            "fileName": fileName,
+            "fileSize": fileSize,
+            "fileUrl": "/api/books/\(bookId)/file",
+            "downloadUrl": "/api/books/\(bookId)/file?download=1",
+            "language": result.language,
+            "identifier": result.identifier,
+            "highlightKey": hKey,
+            "css": result.css,
+            "toc": toc,
+            "chapters": chapters,
+        ]
+        let staticJSON = try JSONSerialization.data(withJSONObject: staticObj)
+        guard staticJSON.last == UInt8(ascii: "}") else {
+            throw BookError.malformed("Failed to serialize static book payload")
+        }
+        let prefix = staticJSON.dropLast()
+        return ParsedStaticBook(
+            identifier: result.identifier,
+            highlightKey: hKey,
+            resources: result.resources,
+            staticJSONPrefix: Data(prefix)
+        )
+    }
+
+    private func loadCachedBook(_ book: LibraryBook, bookId: String) async throws -> CachedBook {
+        let url = book.url
+        let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let mtime = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
+        let fileSize = values?.fileSize ?? cachedFileSize(for: book)
+        if let diskSize = values?.fileSize, fileSizeCache[book.filePath] != diskSize {
+            fileSizeCache[book.filePath] = diskSize
+            libraryResponseCache = nil
+        }
+
+        if let cached = parsedCache[bookId],
+           cached.filePath == book.filePath,
+           cached.mtime == mtime,
+           cached.fileSize == fileSize,
+           cached.titleKey == book.title {
+            touchParsedOrder(bookId)
+            return cached
+        }
+
+        let filePath = book.filePath
+        let fallbackTitle = book.title
+        let fileName = book.url.lastPathComponent
+        let built = try await Task.detached(priority: .userInitiated) {
+            try Self.parseAndSerializeStaticBook(
+                url: url,
+                filePath: filePath,
+                bookId: bookId,
+                fallbackTitle: fallbackTitle,
+                fileName: fileName,
+                fileSize: fileSize
+            )
         }.value
 
-        parsedCache[bookId] = CachedBook(mtime: mtime, book: parsed)
+        let entry = CachedBook(
+            bookId: bookId,
+            filePath: filePath,
+            titleKey: fallbackTitle,
+            mtime: mtime,
+            fileSize: fileSize,
+            identifier: built.identifier,
+            highlightKey: built.highlightKey,
+            resources: built.resources,
+            staticJSONPrefix: built.staticJSONPrefix
+        )
+
+        // 超出单本上限的巨型书籍不常驻缓存，确保 8 GB Mac mini 内存不膨胀
+        if entry.estimatedBytes <= maxCachedBytes {
+            parsedCache[bookId] = entry
+            touchParsedOrder(bookId)
+            evictParsedCacheIfNeeded(preserving: bookId)
+        } else {
+            parsedCache[bookId] = nil
+            parsedOrder.removeAll { $0 == bookId }
+        }
+        return entry
+    }
+
+    private func touchParsedOrder(_ bookId: String) {
         parsedOrder.removeAll { $0 == bookId }
         parsedOrder.append(bookId)
+    }
+
+    private func evictParsedCacheIfNeeded(preserving protectedId: String) {
         while parsedOrder.count > maxCachedBooks {
             let oldest = parsedOrder.removeFirst()
             parsedCache[oldest] = nil
         }
-        return parsed
+        var total = cachedBookBytes
+        while total > maxCachedBytes, parsedOrder.count > 1 {
+            guard let evictIdx = parsedOrder.firstIndex(where: { $0 != protectedId }) else { break }
+            let oldest = parsedOrder.remove(at: evictIdx)
+            if let removed = parsedCache.removeValue(forKey: oldest) {
+                total -= removed.estimatedBytes
+            }
+        }
+        // 若单本加上 gzip 缓存仍超限，优先释放其 gzip 副本以保住字节预算
+        if total > maxCachedBytes, let current = parsedCache[protectedId], current.lastGzipBody != nil {
+            total -= current.lastGzipBody?.count ?? 0
+            current.lastGzipBody = nil
+            current.lastDynamicState = nil
+        }
+        if total > maxCachedBytes {
+            parsedCache[protectedId] = nil
+            parsedOrder.removeAll { $0 == protectedId }
+        }
+    }
+
+    // MARK: - 书库索引与文件大小缓存
+
+    private func syncBookIndexesIfNeeded() {
+        let currentRevision = libraryStore.revision
+        guard bookIndexRevision != currentRevision else { return }
+
+        var validPaths = Set<String>()
+        validPaths.reserveCapacity(libraryStore.books.count)
+        var newById: [String: LibraryBook] = [:]
+        newById.reserveCapacity(libraryStore.books.count)
+
+        for book in libraryStore.books {
+            validPaths.insert(book.filePath)
+            let id = cachedBookId(for: book.filePath)
+            newById[id] = book
+            if let scannedSize = book.fileSize {
+                fileSizeCache[book.filePath] = scannedSize
+            }
+        }
+
+        // 清理已移除书籍的残留缓存项，防止内存随目录增删增长
+        if fileSizeCache.count > validPaths.count {
+            fileSizeCache = fileSizeCache.filter { validPaths.contains($0.key) }
+        }
+        if bookIdCache.count > validPaths.count {
+            bookIdCache = bookIdCache.filter { validPaths.contains($0.key) }
+        }
+
+        bookByIdCache = newById
+        bookIndexRevision = currentRevision
+    }
+
+    private func cachedBookId(for filePath: String) -> String {
+        if let existing = bookIdCache[filePath] {
+            return existing
+        }
+        let id = Self.bookId(for: filePath)
+        bookIdCache[filePath] = id
+        return id
+    }
+
+    private func cachedFileSize(for book: LibraryBook) -> Int {
+        if let scanned = book.fileSize {
+            fileSizeCache[book.filePath] = scanned
+            return scanned
+        }
+        if let cached = fileSizeCache[book.filePath] {
+            return cached
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: book.filePath)[.size] as? NSNumber)?.intValue ?? 0
+        fileSizeCache[book.filePath] = size
+        return size
     }
 
     // MARK: - 静态文件与工具函数
 
-    private func serveWebFile(_ relativePath: String) -> HTTPResponse {
+    private func serveWebFile(_ relativePath: String, acceptsGzip: Bool) -> HTTPResponse {
         guard let webRoot = Bundle.main.resourceURL?.appendingPathComponent("Web", isDirectory: true).standardizedFileURL else {
             return HTTPResponse.text(status: 500, reason: "Internal Server Error", body: "Missing Web bundle")
         }
@@ -598,11 +932,19 @@ final class WebServer {
         var headers = Self.corsHeaders()
         headers["Content-Type"] = mime
         headers["Cache-Control"] = target.pathExtension == "woff2" ? "public, max-age=86400" : "no-cache"
+        if HTTPCompression.isCompressibleContentType(mime) {
+            headers["Vary"] = "Accept-Encoding"
+            if acceptsGzip, data.count >= HTTPCompression.minCompressSize, let gz = HTTPCompression.gzip(data) {
+                headers["Content-Encoding"] = "gzip"
+                return HTTPResponse(status: 200, reason: "OK", headers: headers, body: gz)
+            }
+        }
         return HTTPResponse(status: 200, reason: "OK", headers: headers, body: data)
     }
 
     private func findBook(byId id: String) -> LibraryBook? {
-        LibraryStore.shared.books.first { Self.bookId(for: $0.filePath) == id }
+        syncBookIndexesIfNeeded()
+        return bookByIdCache[id]
     }
 
     static func bookId(for filePath: String) -> String {
@@ -640,12 +982,23 @@ final class WebServer {
         return HTTPResponse(status: response.status, reason: response.reason, headers: headers, body: Data())
     }
 
-    private func jsonResponse(_ obj: Any, status: Int = 200, reason: String = "OK") -> HTTPResponse {
-        let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
+    private func jsonDataResponse(_ data: Data, isGzipped: Bool, status: Int = 200, reason: String = "OK") -> HTTPResponse {
         var headers = Self.corsHeaders()
         headers["Content-Type"] = "application/json; charset=utf-8"
         headers["Cache-Control"] = "no-store"
+        headers["Vary"] = "Accept-Encoding"
+        if isGzipped {
+            headers["Content-Encoding"] = "gzip"
+        }
         return HTTPResponse(status: status, reason: reason, headers: headers, body: data)
+    }
+
+    private func jsonResponse(_ obj: Any, status: Int = 200, reason: String = "OK", acceptsGzip: Bool = false) -> HTTPResponse {
+        let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
+        if acceptsGzip && data.count >= HTTPCompression.minCompressSize, let gz = HTTPCompression.gzip(data) {
+            return jsonDataResponse(gz, isGzipped: true, status: status, reason: reason)
+        }
+        return jsonDataResponse(data, isGzipped: false, status: status, reason: reason)
     }
 
     nonisolated private static func corsHeaders() -> [String: String] {
@@ -684,7 +1037,7 @@ final class WebServer {
         return d
     }
 
-    private static func encodeToc(_ items: [TocItem]) -> [[String: Any]] {
+    nonisolated private static func encodeToc(_ items: [TocItem]) -> [[String: Any]] {
         items.map { item in
             [
                 "title": item.title,
@@ -729,9 +1082,93 @@ final class WebServer {
     }
 }
 
+// MARK: - 原生 zlib Gzip 压缩支持（零第三方依赖）
+
+nonisolated enum HTTPCompression {
+    /// 超过该字节数才触发 gzip 压缩，避免极小响应反而增加体积与开销。
+    static let minCompressSize = 512
+
+    /// 按 RFC 9110 解析 `Accept-Encoding`，支持 `gzip`、`x-gzip`、`*` 与 `q=0` 显式拒绝。
+    static func acceptsGzip(_ acceptEncoding: String?) -> Bool {
+        guard let raw = acceptEncoding, !raw.isEmpty else { return false }
+        var explicitGzipQ: Double?
+        var wildcardQ: Double?
+        for item in raw.split(separator: ",") {
+            let parts = item.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            guard let coding = parts.first, !coding.isEmpty else { continue }
+            var q = 1.0
+            for param in parts.dropFirst() where param.hasPrefix("q=") {
+                q = Double(param.dropFirst(2)) ?? 0.0
+            }
+            if coding == "gzip" || coding == "x-gzip" {
+                explicitGzipQ = q
+            } else if coding == "*" {
+                wildcardQ = q
+            }
+        }
+        if let explicitGzipQ { return explicitGzipQ > 0 }
+        if let wildcardQ { return wildcardQ > 0 }
+        return false
+    }
+
+    static func isCompressibleContentType(_ contentType: String?) -> Bool {
+        guard let ct = contentType?.lowercased() else { return false }
+        return ct.hasPrefix("application/json")
+            || ct.hasPrefix("text/")
+            || ct.hasPrefix("application/javascript")
+            || ct.hasPrefix("image/svg+xml")
+    }
+
+    /// 使用系统原生 `zlib` 生成标准单成员 RFC 1952 gzip 字节流。
+    static func gzip(_ data: Data, level: Int32 = Z_DEFAULT_COMPRESSION) -> Data? {
+        guard !data.isEmpty else { return Data() }
+        var stream = z_stream()
+        let initStatus = deflateInit2_(
+            &stream,
+            level,
+            Z_DEFLATED,
+            MAX_WBITS + 16,
+            8,
+            Z_DEFAULT_STRATEGY,
+            ZLIB_VERSION,
+            Int32(MemoryLayout<z_stream>.size)
+        )
+        guard initStatus == Z_OK else { return nil }
+        defer { deflateEnd(&stream) }
+
+        let bound = Int(deflateBound(&stream, uLong(data.count)))
+        var out = Data(count: max(bound + 32, 64))
+        var status: Int32 = Z_OK
+
+        data.withUnsafeBytes { srcRaw in
+            guard let srcBase = srcRaw.bindMemory(to: Bytef.self).baseAddress else { return }
+            stream.next_in = UnsafeMutablePointer<Bytef>(mutating: srcBase)
+            stream.avail_in = uInt(data.count)
+
+            repeat {
+                let produced = Int(stream.total_out)
+                if produced >= out.count {
+                    out.count = max(out.count * 2, produced + 16_384)
+                }
+                let available = out.count - produced
+                status = out.withUnsafeMutableBytes { dstRaw in
+                    guard let dstBase = dstRaw.bindMemory(to: Bytef.self).baseAddress else { return Z_MEM_ERROR }
+                    stream.next_out = dstBase.advanced(by: produced)
+                    stream.avail_out = uInt(available)
+                    return deflate(&stream, Z_FINISH)
+                }
+            } while status == Z_OK
+        }
+
+        guard status == Z_STREAM_END else { return nil }
+        out.count = Int(stream.total_out)
+        return out
+    }
+}
+
 // MARK: - 轻量 HTTP/1.1 请求解析与响应序列化
 
-nonisolated private struct HTTPRequest: Sendable {
+nonisolated struct HTTPRequest: Sendable {
     let method: String
     let path: String
     let query: [String: String]
@@ -792,7 +1229,7 @@ nonisolated private struct HTTPRequest: Sendable {
     }
 }
 
-nonisolated private struct HTTPResponse: Sendable {
+nonisolated struct HTTPResponse: Sendable {
     let status: Int
     let reason: String
     var headers: [String: String]

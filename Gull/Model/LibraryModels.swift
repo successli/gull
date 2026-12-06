@@ -8,6 +8,8 @@ nonisolated struct LibraryBook: Codable, Hashable, Identifiable, Sendable {
     var finished = false
     var folderPath: String?
     var createdAt: Double = 0
+    /// 磁盘扫描时采集的文件字节数（可选，兼容旧版 library.json）。
+    var fileSize: Int? = nil
 
     var id: String { filePath }
     var url: URL { URL(fileURLWithPath: filePath) }
@@ -39,6 +41,7 @@ nonisolated struct FolderScan: Sendable {
         var filePath: String
         var title: String
         var createdAt: Double
+        var fileSize: Int? = nil
     }
 
     var path: String
@@ -143,7 +146,7 @@ nonisolated enum LibraryRules {
     /// Every book in a scanned tree, tagged with the folder that directly holds it.
     static func flattenScannedBooks(_ scan: FolderScan) -> [LibraryBook] {
         scan.books.map {
-            LibraryBook(filePath: $0.filePath, title: $0.title, folderPath: scan.path, createdAt: $0.createdAt)
+            LibraryBook(filePath: $0.filePath, title: $0.title, folderPath: scan.path, createdAt: $0.createdAt, fileSize: $0.fileSize)
         } + scan.folders.flatMap(flattenScannedBooks)
     }
 
@@ -168,6 +171,9 @@ nonisolated enum LibraryRules {
                 books[index].folderPath = book.folderPath
                 books[index].createdAt = book.createdAt
                 books[index].title = book.title
+                if let fileSize = book.fileSize {
+                    books[index].fileSize = fileSize
+                }
             } else {
                 indexByPath[book.filePath] = books.count
                 books.append(book)
