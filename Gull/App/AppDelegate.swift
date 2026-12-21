@@ -98,6 +98,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.showWindow(nil)
     }
 
+    /// File 菜单入口：先确保书库窗口在前，再弹出 Z-Library 搜索面板。
+    @objc func showZLibSearch(_ sender: Any?) {
+        showLibrary(sender)
+        libraryWindow?.state.showZLibSheet = true
+    }
+
     @objc func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true

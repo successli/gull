@@ -64,6 +64,8 @@ enum MainMenu {
         recent.delegate = RecentBooksMenu.shared
         menu.addItem(submenu(recent))
         menu.addItem(item("Add Book Folder…", #selector(ReaderWindowController.addBookFolder(_:)), "o", [.command, .shift]))
+        menu.addItem(item("Download from Z-Library…", #selector(AppDelegate.showZLibSearch(_:)), "d", [.command, .shift],
+                          target: AppDelegate.shared))
         menu.addItem(item("Show Library", #selector(AppDelegate.showLibrary(_:)), "l", [.command, .shift],
                           target: AppDelegate.shared))
         menu.addItem(.separator())

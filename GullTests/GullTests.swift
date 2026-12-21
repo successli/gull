@@ -846,3 +846,214 @@ import zlib
         #expect(hotMs < legacyContentMs / 10.0)
     }
 }
+
+// zlib CLI 封装的纯函数部分：参数拼装、输出解析、代理与目录快照对比。
+// 不启动真实子进程，也不访问网络。
+
+@Suite("ZLibService") struct ZLibServiceTests {
+    private func date(_ seconds: TimeInterval) -> Date {
+        Date(timeIntervalSince1970: 1_700_000_000 + seconds)
+    }
+
+    // MARK: 搜索结果解析
+
+    @Test func decodesCompleteSearchResponse() throws {
+        let json = """
+        {"books":[{"id":"1234567","name":"Swift&nbsp;Book","hash":"abc","isbn":"9780000000000","url":"https://example.com/book/1234567","cover":"https://example.com/c.jpg","authors":["A","B"],"publisher":"Pub","year":"2024","language":"english","extension":"epub","size":"1.2 MB","rating":"4.5","quality":"2","description":"<p>Great <b>book</b> &amp; more</p>","download_url":"https://example.com/dl/1234567"}],"page":2,"total_pages":9}
+        """
+        let response = try ZLibHelpers.decodeSearchResponse(from: Data(json.utf8))
+        #expect(response.page == 2)
+        #expect(response.totalPages == 9)
+        let book = try #require(response.books.first)
+        #expect(book.id == "1234567")
+        #expect(book.fileExtension == "epub")
+        #expect(book.downloadURL == "https://example.com/dl/1234567")
+        #expect(book.authorDisplay == "A、B")
+        #expect(book.formatLabel == "EPUB")
+        #expect(book.plainDescription == "Great book & more")
+    }
+
+    @Test func decodesSearchResponseWithMissingOptionalFields() throws {
+        let json = #"{"books":[{"id":"1","name":"Only Name"}],"page":1,"total_pages":1}"#
+        let response = try ZLibHelpers.decodeSearchResponse(from: Data(json.utf8))
+        let book = try #require(response.books.first)
+        #expect(book.cover == nil)
+        #expect(book.fileExtension == nil)
+        #expect(book.authorDisplay == "未知作者")
+        #expect(book.formatLabel == "未知格式")
+        #expect(book.plainDescription == nil)
+    }
+
+    @Test func decodesSearchResponseWithoutBooks() throws {
+        let response = try ZLibHelpers.decodeSearchResponse(from: Data(#"{"books":null}"#.utf8))
+        #expect(response.books.isEmpty)
+        #expect(response.page == 1)
+        #expect(response.totalPages == 1)
+    }
+
+    @Test func decodesSearchResponseSurroundedByNoise() throws {
+        let noisy = "Checking mirror...\n" + #"{"books":[{"id":"42","name":"Noisy","extension":"pdf"}],"total_pages":1}"# + "\nDone.\n"
+        let response = try ZLibHelpers.decodeSearchResponse(from: Data(noisy.utf8))
+        #expect(response.books.map(\.id) == ["42"])
+    }
+
+    @Test func throwsInvalidOutputForGarbage() {
+        #expect(throws: ZLibError.self) {
+            _ = try ZLibHelpers.decodeSearchResponse(from: Data("not json at all".utf8))
+        }
+        #expect(throws: ZLibError.self) {
+            _ = try ZLibHelpers.decodeSearchResponse(from: Data(#"{"books":[{"id":"1"}]}"#.utf8))
+        }
+    }
+
+    // MARK: 额度解析
+
+    @Test func parsesProfileWithANSICodesAndBoxDrawing() {
+        // 模拟 `zlib profile` 的终端输出：方框字符 + 颜色转义码
+        let output = "\u{1B}[1m┌──────────────────────┐\u{1B}[0m\n"
+            + "\u{1B}[1m│  \u{1B}[0m\u{1B}[36mDaily Limit\u{1B}[0m\u{1B}[1m    \u{1B}[32m3 / 20\u{1B}[0m\u{1B}[1m  │\u{1B}[0m\n"
+            + "\u{1B}[1m│  \u{1B}[0m\u{1B}[36mDownloads\u{1B}[0m\u{1B}[1m     \u{1B}[33mRemaining 17\u{1B}[0m\u{1B}[1m  │\u{1B}[0m\n"
+            + "\u{1B}[1m└──────────────────────┘\u{1B}[0m\n"
+        #expect(ZLibHelpers.parseProfile(output: output) == ZLibProfile(used: 3, total: 20, remaining: 17))
+    }
+
+    @Test func parsesProfileWithoutRemainingLine() {
+        #expect(ZLibHelpers.parseProfile(output: "Download limit: 5/10") == ZLibProfile(used: 5, total: 10, remaining: 5))
+        #expect(ZLibHelpers.parseProfile(output: "Quota 12 / 10") == ZLibProfile(used: 12, total: 10, remaining: 0))
+        #expect(ZLibHelpers.parseProfile(output: "8 / 10\nremaining 2") == ZLibProfile(used: 8, total: 10, remaining: 2))
+    }
+
+    @Test func parseProfileReturnsNilWithoutQuota() {
+        #expect(ZLibHelpers.parseProfile(output: "Nothing useful here") == nil)
+    }
+
+    // MARK: 参数拼装
+
+    @Test func buildsSearchArguments() {
+        #expect(ZLibHelpers.buildSearchArguments(query: "  swift  ", page: 2, count: 20, format: .all) == ["search", "swift", "--json", "-n", "20", "-p", "2"])
+        #expect(ZLibHelpers.buildSearchArguments(query: "kafka", page: 1, count: 20, format: .epub) == ["search", "kafka", "--json", "-n", "20", "-p", "1", "--ext", "epub"])
+        #expect(ZLibHelpers.buildSearchArguments(query: "kafka", page: 0, count: 0, format: .pdf) == ["search", "kafka", "--json", "-n", "1", "-p", "1", "--ext", "pdf"])
+        #expect(ZLibFormatFilter.allCases.map(\.title) == ["全部", "EPUB", "PDF", "MOBI"])
+        #expect(ZLibFormatFilter.allCases.map(\.cliExtension) == [nil, "epub", "pdf", "mobi"])
+    }
+
+    @Test func buildsDownloadArguments() {
+        #expect(ZLibHelpers.buildDownloadArguments(bookId: "1234567", directory: "/Users/me/Downloads") == ["download", "1234567", "-d", "/Users/me/Downloads"])
+    }
+
+    // MARK: 代理与环境变量
+
+    @Test func readsSystemProxyPreferringHTTPS() {
+        #expect(ZLibHelpers.systemProxyURL(from: [
+            kCFNetworkProxiesHTTPSEnable as String: 1,
+            kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+            kCFNetworkProxiesHTTPSPort as String: 7890,
+            kCFNetworkProxiesHTTPEnable as String: 1,
+            kCFNetworkProxiesHTTPProxy as String: "10.0.0.2",
+            kCFNetworkProxiesHTTPPort as String: 8080,
+        ]) == "http://127.0.0.1:7890")
+        #expect(ZLibHelpers.systemProxyURL(from: [
+            kCFNetworkProxiesHTTPSEnable as String: 0,
+            kCFNetworkProxiesHTTPEnable as String: 1,
+            kCFNetworkProxiesHTTPProxy as String: "10.0.0.2",
+            kCFNetworkProxiesHTTPPort as String: 8080,
+        ]) == "http://10.0.0.2:8080")
+    }
+
+    @Test func systemProxyIsNilWhenDisabledOrIncomplete() {
+        #expect(ZLibHelpers.systemProxyURL(from: nil) == nil)
+        #expect(ZLibHelpers.systemProxyURL(from: [:]) == nil)
+        #expect(ZLibHelpers.systemProxyURL(from: [
+            kCFNetworkProxiesHTTPEnable as String: 0,
+            kCFNetworkProxiesHTTPProxy as String: "10.0.0.2",
+            kCFNetworkProxiesHTTPPort as String: 8080,
+        ]) == nil)
+        #expect(ZLibHelpers.systemProxyURL(from: [
+            kCFNetworkProxiesHTTPEnable as String: 1,
+            kCFNetworkProxiesHTTPProxy as String: "",
+            kCFNetworkProxiesHTTPPort as String: 8080,
+        ]) == nil)
+    }
+
+    @Test func buildsEnvironmentWithCustomProxy() {
+        let environment = ZLibHelpers.buildEnvironment(base: ["PATH": "/usr/bin:/bin"], customProxy: " http://127.0.0.1:7890 ", systemProxy: "http://10.0.0.2:8080")
+        let path = environment["PATH"] ?? ""
+        #expect(path.hasPrefix(NSHomeDirectory() + "/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"))
+        #expect(environment["HTTP_PROXY"] == "http://127.0.0.1:7890")
+        #expect(environment["HTTPS_PROXY"] == "http://127.0.0.1:7890")
+        #expect(environment["http_proxy"] == "http://127.0.0.1:7890")
+        #expect(environment["https_proxy"] == "http://127.0.0.1:7890")
+        #expect(environment["NO_PROXY"] == "127.0.0.1,localhost")
+        #expect(environment["NO_COLOR"] == "1")
+    }
+
+    @Test func buildsEnvironmentFallingBackToSystemProxy() {
+        let environment = ZLibHelpers.buildEnvironment(base: ["NO_PROXY": "example.com"], customProxy: "", systemProxy: "http://10.0.0.2:8080")
+        #expect(environment["HTTPS_PROXY"] == "http://10.0.0.2:8080")
+        #expect(environment["NO_PROXY"] == "example.com")
+    }
+
+    @Test func buildsEnvironmentWithoutAnyProxy() {
+        let environment = ZLibHelpers.buildEnvironment(base: [:], customProxy: "  ", systemProxy: nil)
+        #expect(environment["HTTP_PROXY"] == nil)
+        #expect(environment["NO_PROXY"] == nil)
+        #expect(environment["NO_COLOR"] == "1")
+    }
+
+    // MARK: 下载文件识别
+
+    @Test func detectsAddedBookFile() {
+        let before = ["old.epub": date(10)]
+        let after = ["old.epub": date(10), "new.epub": date(20)]
+        #expect(ZLibHelpers.detectNewBookFile(before: before, after: after, directory: "/tmp/dl") == "/tmp/dl/new.epub")
+    }
+
+    @Test func prefersBookExtensionAndNewestAmongAddedFiles() {
+        let before: [String: Date] = [:]
+        let after = ["notes.json": date(50), "b.pdf": date(20), "a.epub": date(30)]
+        #expect(ZLibHelpers.detectNewBookFile(before: before, after: after, directory: "/tmp/dl") == "/tmp/dl/a.epub")
+    }
+
+    @Test func detectsUpdatedBookFile() {
+        let before = ["book.epub": date(10)]
+        let after = ["book.epub": date(30)]
+        #expect(ZLibHelpers.detectNewBookFile(before: before, after: after, directory: "/tmp/dl") == "/tmp/dl/book.epub")
+    }
+
+    @Test func ignoresHiddenFiles() {
+        let before = ["book.epub": date(10)]
+        let after = ["book.epub": date(10), ".DS_Store": date(40)]
+        #expect(ZLibHelpers.detectNewBookFile(before: before, after: after, directory: "/tmp/dl") == nil)
+
+        let mixedBefore: [String: Date] = [:]
+        let mixedAfter = [".DS_Store": date(90), "book.mobi": date(20)]
+        #expect(ZLibHelpers.detectNewBookFile(before: mixedBefore, after: mixedAfter, directory: "/tmp/dl") == "/tmp/dl/book.mobi")
+    }
+
+    @Test func detectsNothingWhenDirectoryUnchanged() {
+        let snapshot = ["book.epub": date(10)]
+        #expect(ZLibHelpers.detectNewBookFile(before: snapshot, after: snapshot, directory: "/tmp/dl") == nil)
+    }
+
+    // MARK: 文本清理与失败归类
+
+    @Test func stripsHTMLAndEntities() {
+        #expect(ZLibHelpers.stripHTML("<p>Hello&nbsp;<b>World</b></p>\n  Next &amp; &lt;more&gt; &quot;q&quot; &#39;a&#39;") == "Hello World Next & <more> \"q\" 'a'")
+        #expect(ZLibHelpers.stripHTML("plain text") == "plain text")
+        #expect(ZLibHelpers.stripHTML("   ") == "")
+    }
+
+    @Test func stripsANSI() {
+        #expect(ZLibHelpers.stripANSI("\u{1B}[31mError\u{1B}[0m \u{1B}[2Kdone") == "Error done")
+        #expect(ZLibHelpers.stripANSI("no codes") == "no codes")
+    }
+
+    @Test func classifiesFailures() {
+        #expect(ZLibHelpers.classifyFailure(exitCode: 1, stdout: "Request timed out", stderr: "") == .timeout)
+        #expect(ZLibHelpers.classifyFailure(exitCode: 1, stdout: "", stderr: "ERROR: Timeout while connecting") == .timeout)
+        #expect(ZLibHelpers.classifyFailure(exitCode: 1, stdout: "", stderr: "Not logged in. Run: zlib login") == .notLoggedIn)
+        #expect(ZLibHelpers.classifyFailure(exitCode: 1, stdout: "401 Unauthorized", stderr: "") == .notLoggedIn)
+        #expect(ZLibHelpers.classifyFailure(exitCode: 2, stdout: "", stderr: "\u{1B}[31mBook not found\u{1B}[0m\n") == .commandFailed(exitCode: 2, message: "Book not found"))
+        #expect(ZLibHelpers.classifyFailure(exitCode: 3, stdout: "", stderr: "") == .commandFailed(exitCode: 3, message: "命令执行失败（退出码 3）"))
+    }
+}

@@ -8,6 +8,7 @@
 
 ## 进行中
 
+- 桌面端集成 `zlib` CLI 搜索与下载入库：代码、`ZLibServiceTests`（24 项）及 Release 打包已完成，待亮屏完成 GUI 界面目视验收、`xcodebuild test` 宿主运行与覆盖安装 `/Applications/Gull.app`。
 - 待手机真机经 `https://mac-mini.tail5bfd16.ts.net:8446/` 完整验收 Mac mini 41 本书与阅读进度。
 
 ## 待办
@@ -22,4 +23,5 @@
 
 ## 最近验证
 
+- 2026-12-21 03:40：`ZLibService` 与 `ZLibSheetView` 集成经 `xcodebuild build-for-testing` 与 Release 构建通过（零错误）；独立无头 Swift 实测纯函数断言、模拟下载落盘＋`LibraryStore` 根目录刷新、自动继承系统代理（`http://127.0.0.1:1082`）、真实 `checkProfile`（`0 / 10`）与真实 `search("人类简史", format: .epub)` 全部通过；因当前锁屏（`CGSSessionScreenIsLocked = true`），`xcodebuild test` GUI 宿主与界面目视验收待亮屏补验。
 - 2026-12-06 23:26：本地构建与 `GullTests` 验证通过；Mac mini 与 Air `/Applications/Gull.app` 部署在线。

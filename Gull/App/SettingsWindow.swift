@@ -34,6 +34,9 @@ private struct SettingsView: View {
     @Bindable private var settings = ReaderSettings.shared
     @Bindable private var server = WebServer.shared
     @State private var portText = String(WebServer.shared.port)
+    @Bindable private var zlib = ZLibService.shared
+    @State private var isCheckingZLib = false
+    @State private var zlibCheckResult: (ok: Bool, text: String)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -93,10 +96,81 @@ private struct SettingsView: View {
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 }
             }
+            Divider()
+            section("Z-Library CLI") { zlibSection }
         }
         .padding(24)
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: Z-Library
+
+    private var zlibSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("CLI 路径")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 70, alignment: .leading)
+                TextField("留空自动探测（如 ~/.local/bin/zlib）", text: $zlib.cliPath)
+                    .textFieldStyle(.roundedBorder)
+                Button(isCheckingZLib ? "检测中…" : "检测") { Task { await checkZLib() } }
+                    .disabled(isCheckingZLib)
+            }
+            if let result = zlibCheckResult {
+                Text(result.text)
+                    .font(.caption)
+                    .foregroundStyle(result.ok ? Color.green : Color.red)
+            }
+            HStack(spacing: 8) {
+                Text("代理地址")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 70, alignment: .leading)
+                TextField("留空自动跟随系统代理", text: $zlib.proxyURL)
+                    .textFieldStyle(.roundedBorder)
+            }
+            Text("当前生效：\(zlib.effectiveProxyDisplay())")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text("下载目录")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 70, alignment: .leading)
+                Text(zlib.downloadDirectory.isEmpty ? "自动选择书库目录" : zlib.downloadDirectory)
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(zlib.downloadDirectory)
+                Spacer()
+                Button("选择…") { chooseZLibDirectory() }
+                Button("重置") { zlib.downloadDirectory = "" }
+                    .disabled(zlib.downloadDirectory.isEmpty)
+            }
+        }
+    }
+
+    private func checkZLib() async {
+        isCheckingZLib = true
+        defer { isCheckingZLib = false }
+        do {
+            let profile = try await ZLibService.shared.checkProfile()
+            zlibCheckResult = (true, "已就绪 · 今日剩余 \(profile.remaining) / \(profile.total)")
+        } catch {
+            zlibCheckResult = (false, error.localizedDescription)
+        }
+    }
+
+    private func chooseZLibDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        if !zlib.downloadDirectory.isEmpty { panel.directoryURL = URL(fileURLWithPath: zlib.downloadDirectory) }
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            zlib.downloadDirectory = url.path
+        }
     }
 
     private func applyPort() {

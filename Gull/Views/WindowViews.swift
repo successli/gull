@@ -3,6 +3,8 @@ import SwiftUI
 /// Per-window chrome state the menu bar can reach (sidebar visibility).
 @Observable
 final class WindowState {
+    var showZLibSheet = false
+
     var columnVisibility: NavigationSplitViewVisibility {
         didSet { UserDefaults.standard.set(columnVisibility == .detailOnly, forKey: "librarySidebarHidden") }
     }
@@ -28,8 +30,9 @@ struct LibraryWindowView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 440)
         } detail: {
             ReaderDetailView(model: model)
-                .readerChrome(model: model)
+                .readerChrome(model: model, windowState: state)
         }
+        .sheet(isPresented: $state.showZLibSheet) { ZLibSheetView() }
         .onChange(of: library.activePath, initial: true) { _, path in
             // A selected folder row isn't a book: show the empty reader instead.
             var isDirectory: ObjCBool = false
@@ -55,6 +58,7 @@ struct BookWindowView: View {
 
 private struct ReaderChrome: ViewModifier {
     @Bindable var model: ReaderModel
+    var windowState: WindowState? = nil
 
     func body(content: Content) -> some View {
         content
@@ -81,6 +85,14 @@ private struct ReaderChrome: ViewModifier {
                         Label("Share", systemImage: "square.and.arrow.up")
                     }
                     .help("分享书籍到微信、隔空投送或其他 App")
+                }
+                if let windowState {
+                    Button {
+                        windowState.showZLibSheet = true
+                    } label: {
+                        Label("Z-Library", systemImage: "icloud.and.arrow.down")
+                    }
+                    .help("从 Z-Library 搜索并下载电子书（⌘⇧D）")
                 }
                 WebServerToolbarButton()
                 ReadingSettingsMenu(model: model)
@@ -114,7 +126,9 @@ private struct PanelButton: View {
 }
 
 extension View {
-    func readerChrome(model: ReaderModel) -> some View { modifier(ReaderChrome(model: model)) }
+    func readerChrome(model: ReaderModel, windowState: WindowState? = nil) -> some View {
+        modifier(ReaderChrome(model: model, windowState: windowState))
+    }
 }
 
 /// 工具栏一键开关内置 Web Server，弹出状态与手机访问地址。
