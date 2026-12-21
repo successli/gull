@@ -21,9 +21,14 @@
     <aside id="desktop-sidebar" class="sidebar desktop-sidebar" aria-label="书库侧边栏">
       <div class="sidebar-top">
         <span class="sidebar-app-title">Gull</span>
-        <button id="desktop-refresh-btn" class="icon-btn small" type="button" title="刷新书库" aria-label="刷新书库">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-        </button>
+        <div class="bar-right">
+          <button id="desktop-zlib-btn" class="icon-btn small" type="button" title="Z-Library 找书" aria-label="Z-Library 找书">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16.2A4.5 4.5 0 0 1 6.5 8a6 6 0 0 1 11.3 2.4A4 4 0 0 1 18 18"/><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/></svg>
+          </button>
+          <button id="desktop-refresh-btn" class="icon-btn small" type="button" title="刷新书库" aria-label="刷新书库">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </button>
+        </div>
       </div>
       <div id="desktop-sidebar-list" class="sidebar-scroll"></div>
       <div class="sidebar-bottom">
@@ -81,7 +86,10 @@
           </div>
           <p class="empty-title" id="empty-title">选择一本书开始阅读</p>
           <p class="empty-desc" id="empty-desc">所有书库、阅读进度与高亮均维护在服务端 Gull 中。</p>
-          <button id="open-library-btn" class="primary-btn" type="button">打开书库</button>
+          <div class="empty-actions">
+            <button id="open-library-btn" class="primary-btn" type="button">打开书库</button>
+            <button id="empty-zlib-btn" class="ghost-btn" type="button">Z-Library 找书</button>
+          </div>
         </div>
       </section>
 
@@ -126,6 +134,9 @@
         <div class="sidebar-top">
           <span class="sidebar-app-title">Gull</span>
           <div class="bar-right">
+            <button id="mobile-zlib-btn" class="icon-btn small" type="button" title="Z-Library 找书" aria-label="Z-Library 找书">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16.2A4.5 4.5 0 0 1 6.5 8a6 6 0 0 1 11.3 2.4A4 4 0 0 1 18 18"/><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/></svg>
+            </button>
             <button id="mobile-refresh-btn" class="icon-btn small" type="button" title="刷新书库" aria-label="刷新书库">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
             </button>
@@ -228,6 +239,42 @@
       </div>
     </div>
   </div>
+
+  <!-- Z-Library 找书弹窗：搜书、下载入库与当日额度 -->
+  <dialog id="zlib-modal" class="zlib-modal" aria-label="Z-Library 找书">
+    <div class="zlib-head">
+      <span class="zlib-title">Z-Library</span>
+      <span id="zlib-quota" class="zlib-quota">读取额度…</span>
+      <button id="zlib-close-btn" class="icon-btn small" type="button" aria-label="关闭 Z-Library 找书">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <form id="zlib-search-form" class="zlib-search-form" autocomplete="off">
+      <input id="zlib-query" type="search" placeholder="书名、作者或 ISBN…" aria-label="搜索 Z-Library">
+      <button id="zlib-search-btn" class="primary-btn zlib-search-btn" type="submit">搜索</button>
+    </form>
+    <div class="zlib-filters">
+      <div id="zlib-format-control" class="segmented zlib-segmented" role="radiogroup" aria-label="格式筛选">
+        <button type="button" data-format="all" class="seg-btn is-active">全部</button>
+        <button type="button" data-format="epub" class="seg-btn">EPUB</button>
+        <button type="button" data-format="pdf" class="seg-btn">PDF</button>
+        <button type="button" data-format="mobi" class="seg-btn">MOBI</button>
+      </div>
+      <div id="zlib-dir-row" class="zlib-dir-row" hidden>
+        <span class="zlib-dir-label">下载到</span>
+        <select id="zlib-dir-select" aria-label="下载目录"></select>
+        <span id="zlib-dir-readonly" class="zlib-dir-readonly" hidden></span>
+      </div>
+    </div>
+    <div id="zlib-error" class="zlib-error" role="alert" hidden></div>
+    <div id="zlib-notice" class="zlib-notice" role="status" hidden></div>
+    <div id="zlib-results" class="zlib-results"></div>
+    <div id="zlib-pager" class="zlib-pager" hidden>
+      <button id="zlib-prev-btn" class="ghost-btn" type="button">上一页</button>
+      <span id="zlib-page-label" class="zlib-page-label">第 1 / 1 页</span>
+      <button id="zlib-next-btn" class="ghost-btn" type="button">下一页</button>
+    </div>
+  </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script type="module" src="/mobile.js"></script>

@@ -337,6 +337,7 @@ final class WebServer {
                 "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.4.3",
                 "booksCount": libraryStore.books.count,
                 "port": Int(activePort),
+                "headless": AppDelegate.shared?.isHeadless ?? false,
             ], acceptsGzip: acceptsGzip), isHead: req.method == "HEAD")
         }
 
@@ -345,7 +346,25 @@ final class WebServer {
             return handleLibrary(acceptsGzip: acceptsGzip)
         }
 
-        // 4. 书籍接口 /api/books/<id>/...
+        // 4. Z-Library 找书：状态、配额、搜索、封面代理与下载入库
+        if path.hasPrefix("/api/zlib/") {
+            switch (req.method, path) {
+            case ("GET", "/api/zlib/status"):
+                return handleZLibStatus()
+            case ("GET", "/api/zlib/profile"):
+                return await handleZLibProfile()
+            case ("GET", "/api/zlib/search"):
+                return await handleZLibSearch(query: req.query)
+            case ("GET", "/api/zlib/cover"):
+                return await handleZLibCover(rawURL: req.query["url"])
+            case ("POST", "/api/zlib/download"):
+                return await handleZLibDownload(body: req.body)
+            default:
+                return HTTPResponse.jsonError(status: 404, message: "Endpoint not found")
+            }
+        }
+
+        // 5. 书籍接口 /api/books/<id>/...
         if path.hasPrefix("/api/books/") {
             let tail = String(path.dropFirst("/api/books/".count))
             let parts = tail.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
@@ -475,6 +494,268 @@ final class WebServer {
             return jsonDataResponse(gzipJSON, isGzipped: true)
         }
         return jsonDataResponse(rawJSON, isGzipped: false)
+    }
+
+    // MARK: - Z-Library 找书与下载（复用 ZLibService，网页端不直接接触 zlib CLI）
+
+    /// 纯本地即时返回：CLI 是否可用、生效代理与可选下载目录，不联网
+    private func handleZLibStatus() -> HTTPResponse {
+        let service = ZLibService.shared
+        let cliPath = service.resolvedCLIPath()
+        let directories: [[String: String]] = service.availableDownloadDirectories(from: libraryStore).map {
+            ["label": $0.label, "path": $0.path]
+        }
+        return jsonResponse([
+            "ok": true,
+            "available": cliPath != nil,
+            "cliPath": cliPath ?? "",
+            "proxy": service.effectiveProxyDisplay(),
+            "directories": directories,
+            "defaultDirectory": service.resolvedDefaultDownloadDirectory(from: libraryStore),
+        ])
+    }
+
+    /// 查询当日下载额度（需联网，走 zlib CLI）
+    private func handleZLibProfile() async -> HTTPResponse {
+        do {
+            let profile = try await ZLibService.shared.checkProfile()
+            return jsonResponse([
+                "ok": true,
+                "used": profile.used,
+                "total": profile.total,
+                "remaining": profile.remaining,
+            ])
+        } catch {
+            return zlibErrorResponse(error)
+        }
+    }
+
+    private func handleZLibSearch(query: [String: String]) async -> HTTPResponse {
+        let keyword = (query["q"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else {
+            return HTTPResponse.jsonError(status: 400, message: "请输入搜索关键词")
+        }
+        let page = max(1, Int(query["page"] ?? "") ?? 1)
+        let count = min(50, max(1, Int(query["count"] ?? "") ?? 20))
+        let format = ZLibFormatFilter(rawValue: (query["format"] ?? "").lowercased()) ?? .all
+
+        do {
+            let result = try await ZLibService.shared.search(query: keyword, page: page, count: count, format: format)
+            let books: [[String: Any]] = result.books.map { book in
+                [
+                    "id": book.id,
+                    "name": book.name,
+                    "authors": book.authors ?? [],
+                    "authorDisplay": book.authorDisplay,
+                    "publisher": book.publisher ?? "",
+                    "year": book.year ?? "",
+                    "language": book.language ?? "",
+                    "extension": book.fileExtension ?? "",
+                    "formatLabel": book.formatLabel,
+                    "size": book.size ?? "",
+                    "rating": book.rating ?? "",
+                    "description": book.plainDescription ?? "",
+                    "coverUrl": zlibCoverProxyPath(book.cover),
+                ]
+            }
+            return jsonResponse([
+                "ok": true,
+                "page": result.page,
+                "totalPages": result.totalPages,
+                "books": books,
+            ])
+        } catch {
+            return zlibErrorResponse(error)
+        }
+    }
+
+    /// 把搜索结果里的封面地址换成本服务器的代理地址；地址不合法时返回空串，前端降级为占位块
+    private func zlibCoverProxyPath(_ cover: String?) -> String {
+        guard let url = Self.validatedExternalCoverURL(cover),
+              let encoded = url.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
+            return ""
+        }
+        return "/api/zlib/cover?url=" + encoded
+    }
+
+    /// 封面抓取过程中可识别的失败原因
+    private nonisolated enum ZLibCoverError: Error {
+        case notFound
+        case redirectedToPrivateHost
+        case tooLarge
+    }
+
+    /// 封面图片代理：先校验目标地址防 SSRF，再代为请求并原样返回图片
+    private func handleZLibCover(rawURL: String?) async -> HTTPResponse {
+        guard let url = Self.validatedExternalCoverURL(rawURL) else {
+            return HTTPResponse.jsonError(status: 400, message: "非法的封面地址")
+        }
+        let session = ZLibService.shared.imageSession()
+        do {
+            // 读取放到后台线程，不占用主线程
+            let (data, contentType) = try await Task.detached(priority: .userInitiated) {
+                try await Self.fetchExternalImage(session: session, url: url, limit: 3 * 1024 * 1024)
+            }.value
+            var headers = Self.corsHeaders()
+            headers["Content-Type"] = contentType
+            headers["Cache-Control"] = "public, max-age=86400"
+            return HTTPResponse(status: 200, reason: "OK", headers: headers, body: data)
+        } catch ZLibCoverError.notFound {
+            return HTTPResponse.jsonError(status: 404, message: "封面不存在")
+        } catch ZLibCoverError.redirectedToPrivateHost {
+            return HTTPResponse.jsonError(status: 502, message: "封面地址重定向到了不允许的主机")
+        } catch ZLibCoverError.tooLarge {
+            return HTTPResponse.jsonError(status: 502, message: "封面图片超过 3 MB 上限")
+        } catch {
+            return HTTPResponse.jsonError(status: 502, message: "封面获取失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 流式读取外部图片并限制体积，返回图片数据与图片 MIME 类型
+    nonisolated private static func fetchExternalImage(session: URLSession, url: URL, limit: Int) async throws -> (Data, String) {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw ZLibCoverError.notFound
+        }
+        // 跟随重定向后的最终地址同样不得落到内网
+        if let finalURL = http.url, validatedExternalCoverURL(finalURL.absoluteString) == nil {
+            throw ZLibCoverError.redirectedToPrivateHost
+        }
+        // 边收边计数，超限立即停止读取，避免超大响应占满内存
+        var data = Data()
+        data.reserveCapacity(Int(min(max(http.expectedContentLength, 0), Int64(limit))))
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > limit {
+                throw ZLibCoverError.tooLarge
+            }
+        }
+        guard !data.isEmpty else {
+            throw ZLibCoverError.notFound
+        }
+        // 仅透传图片类型，其余一律按 JPEG 返回，防止借封面接口向本域注入脚本
+        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        return (data, contentType.hasPrefix("image/") ? contentType : "image/jpeg")
+    }
+
+    /// 下载入库：目录限定在书库白名单内，完成后返回可直达的书籍 ID
+    private func handleZLibDownload(body: Data) async -> HTTPResponse {
+        let payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+        let zlibId = (payload["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !zlibId.isEmpty else {
+            return HTTPResponse.jsonError(status: 400, message: "缺少书籍 ID")
+        }
+        let trimmedName = (payload["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let book = ZLibBook(
+            id: zlibId,
+            name: trimmedName.isEmpty ? "book" : trimmedName,
+            hash: nil, isbn: nil, url: nil, cover: nil, authors: nil, publisher: nil,
+            year: nil, language: nil, fileExtension: nil, size: nil, rating: nil, quality: nil,
+            description: nil, downloadURL: nil
+        )
+
+        let service = ZLibService.shared
+        let allowed = Set(service.availableDownloadDirectories(from: libraryStore).map { ($0.path as NSString).standardizingPath })
+        let requested = (payload["directory"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let targetDirectory: String
+        if requested.isEmpty {
+            targetDirectory = service.resolvedDefaultDownloadDirectory(from: libraryStore)
+        } else {
+            guard allowed.contains((requested as NSString).standardizingPath) else {
+                return HTTPResponse.jsonError(status: 403, message: "不允许下载到书库以外的目录")
+            }
+            targetDirectory = requested
+        }
+
+        do {
+            let newFile = try await service.download(book: book, to: targetDirectory)
+            // 书库已变化：丢弃列表缓存并重建索引，下面的查找才能命中新书
+            libraryResponseCache = nil
+            syncBookIndexesIfNeeded()
+            var matchedBookId = ""
+            if let newFile {
+                let normalizedNew = (newFile as NSString).standardizingPath
+                let matched = libraryStore.books.first { ($0.filePath as NSString).standardizingPath == normalizedNew }
+                let candidate = cachedBookId(for: matched?.filePath ?? newFile)
+                // 只有索引里确实存在这本书才返回，保证前端拿到的 ID 一定能打开
+                if findBook(byId: candidate) != nil {
+                    matchedBookId = candidate
+                }
+            }
+            return jsonResponse([
+                "ok": true,
+                "filePath": newFile ?? "",
+                "fileName": newFile.map { ($0 as NSString).lastPathComponent } ?? "",
+                "bookId": matchedBookId,
+            ])
+        } catch {
+            return zlibErrorResponse(error)
+        }
+    }
+
+    /// 把 zlib 相关错误映射为 HTTP 状态码与中文说明
+    private func zlibErrorResponse(_ error: Error) -> HTTPResponse {
+        let status: Int
+        switch error as? ZLibError {
+        case .cliNotFound: status = 503
+        case .notLoggedIn: status = 401
+        case .timeout: status = 504
+        case .invalidQuery: status = 400
+        default: status = 502
+        }
+        return HTTPResponse.jsonError(status: status, message: error.localizedDescription)
+    }
+
+    /// 校验外部封面地址：仅放行 http／https 且指向公网主机的 URL，拒绝内网、回环与链路本地地址（防 SSRF）。
+    nonisolated static func validatedExternalCoverURL(_ raw: String?) -> URL? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              var host = url.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+        // 兼容不同系统版本对 IPv6 字面量是否带方括号的差异
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        guard !isPrivateHost(host) else { return nil }
+        return url
+    }
+
+    nonisolated private static func isPrivateHost(_ host: String) -> Bool {
+        if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") {
+            return true
+        }
+        if host.contains(":") {
+            // IPv6：回环、未指定地址、链路本地（fe80::/10）与唯一本地地址（fc00::/7）
+            if host == "::1" || host == "::" || host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd") {
+                return true
+            }
+            // IPv4 映射地址（如 ::ffff:127.0.0.1）按内嵌的 IPv4 再判一次；十六进制写法直接拒绝
+            if host.hasPrefix("::ffff:") {
+                let embedded = String(host.dropFirst(7))
+                return embedded.contains(":") || isPrivateHost(embedded)
+            }
+            return false
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        let octets = labels.compactMap { UInt8($0) }
+        // 非四段十进制的纯数字或十六进制写法（如 2130706433、0x7f.1 即 127.0.0.1）一律拒绝
+        guard octets.count == 4 else {
+            return labels.allSatisfy { label in
+                label.allSatisfy(\.isNumber)
+                    || (label.hasPrefix("0x") && label.dropFirst(2).allSatisfy(\.isHexDigit))
+            }
+        }
+        let first = Int(octets[0])
+        let second = Int(octets[1])
+        if first == 0 || first == 10 || first == 127 { return true }
+        if first == 192 && second == 168 || first == 169 && second == 254 { return true }
+        // 172.16~31 为私有地址；100.64~127 为运营商级 NAT 段（含 Tailscale 节点）
+        if first == 172 && (16...31).contains(second) || first == 100 && (64...127).contains(second) { return true }
+        return false
     }
 
     private func handleCover(_ book: LibraryBook) async -> HTTPResponse {
@@ -1249,9 +1530,20 @@ nonisolated struct HTTPResponse: Sendable {
 
     static func jsonError(status: Int, message: String) -> HTTPResponse {
         let data = (try? JSONSerialization.data(withJSONObject: ["ok": false, "error": message])) ?? Data("{\"ok\":false}".utf8)
+        let reason: String
+        switch status {
+        case 400: reason = "Bad Request"
+        case 401: reason = "Unauthorized"
+        case 403: reason = "Forbidden"
+        case 404: reason = "Not Found"
+        case 502: reason = "Bad Gateway"
+        case 503: reason = "Service Unavailable"
+        case 504: reason = "Gateway Timeout"
+        default: reason = "Error"
+        }
         return HTTPResponse(
             status: status,
-            reason: status == 404 ? "Not Found" : (status == 400 ? "Bad Request" : "Error"),
+            reason: reason,
             headers: [
                 "Content-Type": "application/json; charset=utf-8",
                 "Access-Control-Allow-Origin": "*",

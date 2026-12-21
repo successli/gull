@@ -12,6 +12,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var bookWindows: [String: ReaderWindowController] = [:]
     private var openedBookAtLaunch = false
 
+    /// 无头纯后台模式：`--headless` 启动参数或 `GULL_HEADLESS=1` 环境变量开启，
+    /// 不建窗口、不占 Dock 图标，只常驻提供内置网页阅读服务。
+    let isHeadless: Bool = CommandLine.arguments.contains("--headless")
+        || ProcessInfo.processInfo.environment["GULL_HEADLESS"] == "1"
+
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -23,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
         NSWindow.allowsAutomaticWindowTabbing = false
+        // 无头模式降级为附属应用：不显示 Dock 图标，也不在启动时抢焦点
+        if isHeadless { NSApp.setActivationPolicy(.accessory) }
         ReaderSettings.shared.applyAppearance()
         #if DEBUG
         // `-GullAppearance dark|light` previews a theme without changing the system's.
@@ -35,9 +42,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if !openedBookAtLaunch { showLibrary() }
-        AppUpdater.shared.start()
-        WebServer.shared.startIfEnabled()
+        if isHeadless {
+            // 无头常驻：不建书库窗口，也不启动 Sparkle（避免弹更新窗口）；
+            // 网页服务无视「启用网页服务」偏好直接拉起，保证 :8789 立即可用。
+            WebServer.shared.start()
+        } else {
+            if !openedBookAtLaunch { showLibrary() }
+            AppUpdater.shared.start()
+            WebServer.shared.startIfEnabled()
+        }
         Task { await LibraryStore.shared.refreshAll() }
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
@@ -49,6 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // 无头模式下点击 Dock／重新打开应用不弹书库窗口
+        if isHeadless { return false }
         if !flag { showLibrary() }
         return true
     }

@@ -73,7 +73,17 @@ async function api(url, options = {}) {
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    // 优先使用服务端返回的中文说明（如超时、未登录），可直接展示给用户
+    let message = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data && typeof data.error === 'string' && data.error) message = data.error;
+    } catch {}
+    const err = new Error(message);
+    err.status = res.status;
+    throw err;
+  }
   return res.json();
 }
 
@@ -1073,6 +1083,327 @@ drawer.addEventListener('cancel', (e) => {
     closeDrawer();
   }
 });
+
+// ---------- Z-Library 找书（搜索、下载入库与当日额度） ----------
+
+const zlibModal = $('zlib-modal');
+const zlib = {
+  loaded: false,          // 本次页面是否已拉取过状态
+  available: null,        // 服务端 zlib CLI 是否可用
+  directories: [],        // 可选下载目录（书库白名单）
+  defaultDirectory: '',
+  query: '',
+  searched: false,        // 当前关键词是否已有成功结果
+  page: 1,
+  totalPages: 1,
+  format: 'all',
+  seq: 0,                 // 仅采纳最后一次请求的结果
+  downloading: new Set(), // 下载中的 zlib 书籍 ID
+  bookIds: new Map(),     // zlib 书籍 ID -> 已入库的 Gull 书籍 ID（空串表示未定位到）
+};
+
+function showZLibError(message) {
+  const el = $('zlib-error');
+  el.textContent = message || '';
+  el.hidden = !message;
+}
+
+// 弹窗处于顶层（top layer），页面级 toast 会被遮住，成功提示在弹窗内另给一条
+function showZLibNotice(message) {
+  const el = $('zlib-notice');
+  el.textContent = message || '';
+  el.hidden = !message;
+  clearTimeout(showZLibNotice._t);
+  if (message) showZLibNotice._t = setTimeout(() => { el.hidden = true; }, 2200);
+}
+
+function setZLibQuota(text, warn = false) {
+  const el = $('zlib-quota');
+  el.textContent = text;
+  el.classList.toggle('is-warn', warn);
+}
+
+function renderZLibDirectories() {
+  const list = zlib.directories;
+  const multiple = list.length > 1;
+  const select = $('zlib-dir-select');
+  const readonly = $('zlib-dir-readonly');
+  $('zlib-dir-row').hidden = list.length === 0;
+  select.hidden = !multiple;
+  readonly.hidden = multiple;
+  if (!multiple) {
+    readonly.textContent = list[0] ? list[0].label : '';
+    readonly.title = list[0] ? list[0].path : '';
+    return;
+  }
+  select.textContent = '';
+  for (const dir of list) {
+    const option = document.createElement('option');
+    option.value = dir.path;
+    option.textContent = dir.label;
+    option.title = dir.path;
+    select.appendChild(option);
+  }
+  select.value = list.some((dir) => dir.path === zlib.defaultDirectory) ? zlib.defaultDirectory : list[0].path;
+}
+
+async function loadZLibStatus() {
+  try {
+    const data = await api('/api/zlib/status');
+    zlib.available = data.available !== false;
+    zlib.directories = data.directories || [];
+    zlib.defaultDirectory = data.defaultDirectory || '';
+    renderZLibDirectories();
+    if (!zlib.available) {
+      setZLibQuota('不可用', true);
+      showZLibError(`服务端未安装 zlib 命令行工具，请先在运行 Gull 的 Mac 上安装 zlib CLI${data.cliPath ? `（配置路径：${data.cliPath}）` : ''}。`);
+    }
+  } catch (err) {
+    zlib.available = false;
+    setZLibQuota('不可用', true);
+    showZLibError('读取 Z-Library 状态失败：' + err.message);
+  }
+}
+
+async function loadZLibProfile() {
+  try {
+    const data = await api('/api/zlib/profile');
+    setZLibQuota(`剩余 ${data.remaining} / ${data.total}`);
+  } catch (err) {
+    const brief = { 401: '未登录', 503: '未安装 CLI', 504: '查询超时' }[err.status] || '额度读取失败';
+    setZLibQuota(brief, true);
+    showZLibError(err.message);
+  }
+}
+
+function renderZLibHint(message) {
+  const box = $('zlib-results');
+  box.textContent = '';
+  const hint = document.createElement('p');
+  hint.className = 'zlib-hint';
+  hint.textContent = message;
+  box.appendChild(hint);
+  $('zlib-pager').hidden = true;
+}
+
+function setZLibBusy(busy) {
+  const btn = $('zlib-search-btn');
+  btn.disabled = busy;
+  btn.textContent = busy ? '搜索中…' : '搜索';
+}
+
+async function runZLibSearch(page = 1, keepResults = false) {
+  if (!zlib.query || zlib.available === false) return;
+  const seq = ++zlib.seq;
+  setZLibBusy(true);
+  showZLibError('');
+  if (!keepResults) renderZLibHint('搜索中…');
+  try {
+    const params = new URLSearchParams({ q: zlib.query, page: String(page), count: '20', format: zlib.format });
+    const data = await api('/api/zlib/search?' + params.toString());
+    if (seq !== zlib.seq) return;
+    zlib.searched = true;
+    zlib.page = data.page || page;
+    zlib.totalPages = data.totalPages || 1;
+    renderZLibResults(data.books || []);
+  } catch (err) {
+    if (seq !== zlib.seq) return;
+    if (!keepResults) renderZLibHint('搜索失败，请重试');
+    showZLibError(err.message);
+  } finally {
+    if (seq === zlib.seq) setZLibBusy(false);
+  }
+}
+
+function makeZLibTag(text, isFormat = false) {
+  const tag = document.createElement('span');
+  tag.className = 'zlib-tag' + (isFormat ? ' is-format' : '');
+  tag.textContent = text;
+  return tag;
+}
+
+function applyZLibButtonState(btn, zlibBookId) {
+  const downloaded = zlib.bookIds.has(zlibBookId);
+  btn.classList.toggle('is-done', downloaded && !zlib.bookIds.get(zlibBookId));
+  btn.disabled = zlib.downloading.has(zlibBookId) || (downloaded && !zlib.bookIds.get(zlibBookId));
+  btn.textContent = zlib.downloading.has(zlibBookId)
+    ? '下载中…'
+    : (zlib.bookIds.get(zlibBookId) ? '立即阅读' : (downloaded ? '已入库' : '下载入库'));
+}
+
+async function downloadZLibBook(book, btn) {
+  zlib.downloading.add(book.id);
+  showZLibError('');
+  applyZLibButtonState(btn, book.id);
+  try {
+    // 多目录时用所选目录，否则留空由服务端落到默认目录
+    const directory = zlib.directories.length > 1 ? $('zlib-dir-select').value : '';
+    const data = await api('/api/zlib/download', {
+      method: 'POST',
+      body: JSON.stringify({ id: book.id, name: book.name || '', directory }),
+    });
+    zlib.bookIds.set(book.id, data.bookId || '');
+    showZLibNotice('已下载入库');
+    showToast('已下载入库');
+    // 后台刷新书库列表，并重取当日剩余额度
+    loadLibrary();
+    loadZLibProfile();
+  } catch (err) {
+    showZLibError(err.message || '下载失败');
+  } finally {
+    zlib.downloading.delete(book.id);
+    applyZLibButtonState(btn, book.id);
+  }
+}
+
+function createZLibCard(book) {
+  const card = document.createElement('article');
+  card.className = 'zlib-card';
+
+  // 封面缩略图：地址来自服务端代理，加载失败时降级为书名首字占位块
+  const cover = document.createElement('div');
+  cover.className = 'zlib-cover';
+  const initial = Array.from(String(book.name || '书').trim())[0] || '书';
+  const coverUrl = typeof book.coverUrl === 'string' && book.coverUrl.startsWith('/api/zlib/cover?') ? book.coverUrl : '';
+  if (coverUrl) {
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = '';
+    img.referrerpolicy = 'no-referrer';
+    img.addEventListener('error', () => { cover.textContent = initial; }, { once: true });
+    img.src = coverUrl;
+    cover.appendChild(img);
+  } else {
+    cover.textContent = initial;
+  }
+
+  // 所有文本一律走 textContent，书名与简介里的特殊字符不会被当作 HTML
+  const info = document.createElement('div');
+  info.className = 'zlib-info';
+  const name = document.createElement('div');
+  name.className = 'zlib-book-name';
+  name.textContent = book.name || '未命名';
+  info.appendChild(name);
+  if (book.authorDisplay) {
+    const author = document.createElement('div');
+    author.className = 'zlib-book-author';
+    author.textContent = book.authorDisplay;
+    info.appendChild(author);
+  }
+  const meta = document.createElement('div');
+  meta.className = 'zlib-meta';
+  if (book.extension) meta.appendChild(makeZLibTag(book.formatLabel || String(book.extension).toUpperCase(), true));
+  if (book.size) meta.appendChild(makeZLibTag(book.size));
+  if (book.year) meta.appendChild(makeZLibTag(book.year));
+  if (book.language) meta.appendChild(makeZLibTag(book.language));
+  if (meta.childElementCount) info.appendChild(meta);
+  if (book.description) {
+    const desc = document.createElement('p');
+    desc.className = 'zlib-desc';
+    desc.textContent = book.description;
+    info.appendChild(desc);
+  }
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'primary-btn zlib-dl-btn';
+  applyZLibButtonState(btn, book.id);
+  btn.addEventListener('click', () => {
+    const bookId = zlib.bookIds.get(book.id);
+    if (bookId) {
+      closeZLibModal();
+      if (isMobile() && drawer.open) closeDrawer();
+      openBook(bookId);
+    } else if (!zlib.downloading.has(book.id) && !zlib.bookIds.has(book.id)) {
+      downloadZLibBook(book, btn);
+    }
+  });
+
+  card.append(cover, info, btn);
+  return card;
+}
+
+function renderZLibResults(books) {
+  const box = $('zlib-results');
+  box.textContent = '';
+  if (!books.length) {
+    renderZLibHint('没有找到相关书籍，换个关键词或格式试试。');
+    return;
+  }
+  for (const book of books) {
+    if (!book || typeof book.id !== 'string' || !book.id) continue;
+    box.appendChild(createZLibCard(book));
+  }
+  const page = Math.min(Math.max(1, zlib.page || 1), Math.max(1, zlib.totalPages || 1));
+  zlib.page = page;
+  $('zlib-page-label').textContent = `第 ${page} / ${zlib.totalPages} 页`;
+  $('zlib-pager').hidden = zlib.totalPages <= 1;
+  $('zlib-prev-btn').disabled = page <= 1;
+  $('zlib-next-btn').disabled = page >= zlib.totalPages;
+}
+
+function openZLibModal() {
+  if (!zlibModal.open) zlibModal.showModal();
+  showZLibError('');
+  showZLibNotice('');
+  if (!zlib.loaded) {
+    zlib.loaded = true;
+    loadZLibStatus();
+    loadZLibProfile();
+  }
+  if (!isMobile()) $('zlib-query').focus();
+}
+
+function closeZLibModal() {
+  if (zlibModal.open) zlibModal.close();
+}
+
+$('desktop-zlib-btn').addEventListener('click', openZLibModal);
+$('mobile-zlib-btn').addEventListener('click', openZLibModal);
+$('empty-zlib-btn').addEventListener('click', openZLibModal);
+$('zlib-close-btn').addEventListener('click', closeZLibModal);
+
+// 点击遮罩关闭；从弹窗内部按下、拖到遮罩上松开不算
+let zlibPointerInside = false;
+zlibModal.addEventListener('pointerdown', (e) => { zlibPointerInside = e.target !== zlibModal; });
+zlibModal.addEventListener('click', (e) => {
+  if (e.target === zlibModal && !zlibPointerInside) closeZLibModal();
+});
+
+$('zlib-search-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const keyword = $('zlib-query').value.trim();
+  if (!keyword) {
+    showZLibError('请输入搜索关键词');
+    return;
+  }
+  zlib.query = keyword;
+  zlib.searched = false;
+  zlib.page = 1;
+  runZLibSearch(1);
+});
+
+document.querySelectorAll('#zlib-format-control .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (btn.dataset.format === zlib.format) return;
+    zlib.format = btn.dataset.format;
+    document.querySelectorAll('#zlib-format-control .seg-btn').forEach((other) => {
+      other.classList.toggle('is-active', other === btn);
+    });
+    // 已有成功结果时切换格式自动回到第 1 页重搜
+    if (zlib.query && zlib.searched) runZLibSearch(1);
+  });
+});
+
+$('zlib-prev-btn').addEventListener('click', () => {
+  if (zlib.page > 1) runZLibSearch(zlib.page - 1, true);
+});
+$('zlib-next-btn').addEventListener('click', () => {
+  if (zlib.page < zlib.totalPages) runZLibSearch(zlib.page + 1, true);
+});
+
+renderZLibHint('输入书名或作者搜索 Z-Library，下载后自动入库可立即阅读。');
 
 // ---------- 滚动隐藏顶栏/底栏兜底（遵循 content-first-noise-reduction 规范） ----------
 

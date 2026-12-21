@@ -845,6 +845,80 @@ import zlib
         #expect(coldRes.body.count < legacyByteCount / 3)
         #expect(hotMs < legacyContentMs / 10.0)
     }
+
+    @Test func zlibCoverProxyRejectsPrivateAndNonHTTPHosts() {
+        #expect(WebServer.validatedExternalCoverURL("https://covers.example.com/book.jpg") != nil)
+        #expect(WebServer.validatedExternalCoverURL(nil) == nil)
+        #expect(WebServer.validatedExternalCoverURL("") == nil)
+        // 内网、回环、链路本地与非 http(s) 协议一律拒绝，防 SSRF
+        let blocked = [
+            "file:///etc/passwd",
+            "http://127.0.0.1:8789/",
+            "http://localhost/a.png",
+            "http://192.168.1.100/a.png",
+            "http://10.0.0.1/a.png",
+            "http://172.16.0.1/a.png",
+            "http://[::1]/a.png",
+        ]
+        for raw in blocked {
+            #expect(WebServer.validatedExternalCoverURL(raw) == nil, "应拒绝的地址：\(raw)")
+        }
+    }
+
+    @Test func zlibRoutesValidateInputWithoutNetworkOrCLI() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gull-zlib-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let libStore = LibraryStore(ephemeralBooks: [], folders: [LibraryFolder(path: dir.path, name: "Library")])
+        let server = WebServer(
+            libraryStore: libStore,
+            positionStore: PositionStore(ephemeralPositions: [:]),
+            highlightStore: HighlightStore(ephemeralByBook: [:])
+        )
+        func request(_ method: String, _ path: String, query: [String: String] = [:], body: Data = Data()) -> HTTPRequest {
+            HTTPRequest(method: method, path: path, query: query, headers: [:], body: body)
+        }
+
+        // 1. 健康检查带 headless 布尔字段
+        let healthRes = await server.handle(request("GET", "/api/health"))
+        #expect(healthRes.status == 200)
+        let health = try Self.jsonDict(from: healthRes)
+        #expect(health["headless"] is Bool)
+
+        // 2. 状态接口纯本地返回，不联网
+        let statusRes = await server.handle(request("GET", "/api/zlib/status"))
+        #expect(statusRes.status == 200)
+        let status = try Self.jsonDict(from: statusRes)
+        #expect(status["ok"] as? Bool == true)
+        #expect(status["available"] is Bool)
+        let directories = try #require(status["directories"] as? [[String: Any]])
+        #expect(directories.contains { ($0["path"] as? String) == dir.path })
+
+        // 3. 搜索缺关键词返回 400
+        let emptySearchRes = await server.handle(request("GET", "/api/zlib/search"))
+        #expect(emptySearchRes.status == 400)
+        let blankSearchRes = await server.handle(request("GET", "/api/zlib/search", query: ["q": "   "]))
+        #expect(blankSearchRes.status == 400)
+        let blankSearch = try Self.jsonDict(from: blankSearchRes)
+        #expect((blankSearch["error"] as? String) == "请输入搜索关键词")
+
+        // 4. 封面代理拒绝指向内网的地址
+        let coverRes = await server.handle(request("GET", "/api/zlib/cover", query: ["url": "http://127.0.0.1/x.jpg"]))
+        #expect(coverRes.status == 400)
+
+        // 5. 下载缺 ID 返回 400；书库白名单外目录返回 403
+        let noIdRes = await server.handle(request("POST", "/api/zlib/download", body: Data()))
+        #expect(noIdRes.status == 400)
+        let noId = try Self.jsonDict(from: noIdRes)
+        #expect((noId["error"] as? String) == "缺少书籍 ID")
+        let outsideBody = try JSONSerialization.data(withJSONObject: ["id": "1234567", "name": "测试书", "directory": "/etc"])
+        let outsideRes = await server.handle(request("POST", "/api/zlib/download", body: outsideBody))
+        #expect(outsideRes.status == 403)
+        let outside = try Self.jsonDict(from: outsideRes)
+        #expect((outside["ok"] as? Bool) == false)
+        #expect((outside["error"] as? String) == "不允许下载到书库以外的目录")
+    }
 }
 
 // zlib CLI 封装的纯函数部分：参数拼装、输出解析、代理与目录快照对比。
