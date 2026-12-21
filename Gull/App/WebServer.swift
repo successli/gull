@@ -321,7 +321,8 @@ final class WebServer {
             if path == "/" || path == "/index.html" {
                 return maybeHead(serveWebFile("mobile.html", acceptsGzip: acceptsGzip), isHead: isHead)
             }
-            if path == "/mobile.css" || path == "/mobile.js" || path == "/reader.css" {
+            if path == "/mobile.css" || path == "/mobile.js" || path == "/reader.css"
+                || path == "/sw.js" || path == "/manifest.webmanifest" || path == "/icon.svg" {
                 return maybeHead(serveWebFile(String(path.dropFirst()), acceptsGzip: acceptsGzip), isHead: isHead)
             }
             if path.hasPrefix("/fonts/") {
@@ -462,6 +463,9 @@ final class WebServer {
             ]
             if let chapterId = pos?.chapterId {
                 item["chapterId"] = chapterId
+            }
+            if let lastReadAt = pos?.lastReadAt, lastReadAt > 0 {
+                item["lastReadAt"] = lastReadAt
             }
             return item
         }
@@ -771,11 +775,14 @@ final class WebServer {
     private func handleContent(_ book: LibraryBook, bookId: String, acceptsGzip: Bool) async -> HTTPResponse {
         let format = BookFormat(url: book.url)
         let pos = positionStore.position(for: book.filePath)
-        let posDict: [String: Any] = [
+        var posDict: [String: Any] = [
             "progress": pos?.progress ?? 0,
             "chapterId": pos?.chapterId as Any,
             "ratio": pos?.ratio as Any,
         ]
+        if let lastReadAt = pos?.lastReadAt, lastReadAt > 0 {
+            posDict["lastReadAt"] = lastReadAt
+        }
 
         let fileName = book.url.lastPathComponent
 
@@ -930,14 +937,19 @@ final class WebServer {
               let progress = (obj["progress"] as? NSNumber)?.doubleValue else {
             return HTTPResponse.jsonError(status: 400, message: "Invalid position payload")
         }
+        let rawLastReadAt = (obj["lastReadAt"] as? NSNumber)?.doubleValue
+        let validLastReadAt = rawLastReadAt.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
         let pos = ReadingPosition(
             progress: progress,
             chapterId: obj["chapterId"] as? String,
-            ratio: (obj["ratio"] as? NSNumber)?.doubleValue
+            ratio: (obj["ratio"] as? NSNumber)?.doubleValue,
+            lastReadAt: validLastReadAt ?? Date().timeIntervalSince1970 * 1000
         )
         positionStore.setPosition(pos, for: book.filePath)
         positionStore.flush()
-        return jsonResponse(["ok": true, "progress": pos.progress])
+        var responsePayload: [String: Any] = ["ok": true, "progress": pos.progress]
+        if let ts = pos.lastReadAt { responsePayload["lastReadAt"] = ts }
+        return jsonResponse(responsePayload)
     }
 
     private func handleAddHighlight(_ book: LibraryBook, body: Data) -> HTTPResponse {
@@ -1208,11 +1220,15 @@ final class WebServer {
         case "ttf": mime = "font/ttf"
         case "svg": mime = "image/svg+xml"
         case "json": mime = "application/json; charset=utf-8"
+        case "webmanifest": mime = "application/manifest+json; charset=utf-8"
         default: mime = UTType(filenameExtension: target.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         }
         var headers = Self.corsHeaders()
         headers["Content-Type"] = mime
         headers["Cache-Control"] = target.pathExtension == "woff2" ? "public, max-age=86400" : "no-cache"
+        if relativePath == "sw.js" {
+            headers["Service-Worker-Allowed"] = "/"
+        }
         if HTTPCompression.isCompressibleContentType(mime) {
             headers["Vary"] = "Accept-Encoding"
             if acceptsGzip, data.count >= HTTPCompression.minCompressSize, let gz = HTTPCompression.gzip(data) {

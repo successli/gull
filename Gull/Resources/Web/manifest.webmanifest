@@ -1,0 +1,19 @@
+{
+  "name": "Gull 阅读",
+  "short_name": "Gull",
+  "description": "随身电子书阅读器：同步书库进度、最近阅读与离线书架。",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#ffffff",
+  "theme_color": "#007aff",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

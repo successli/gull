@@ -103,6 +103,8 @@ nonisolated struct ReadingPosition: Codable, Hashable, Sendable {
     var progress: Double
     var chapterId: String?
     var ratio: Double?
+    /// 最近阅读时间（Unix 毫秒时间戳，可选以兼容旧版 positions.json）。
+    var lastReadAt: Double? = nil
 }
 
 /// Reading positions for every book, library or standalone.
@@ -135,6 +137,11 @@ final class PositionStore {
         guard position.progress.isFinite else { return }
         var clamped = position
         clamped.progress = min(1, max(0, position.progress))
+        if let ts = clamped.lastReadAt, ts.isFinite, ts > 0 {
+            clamped.lastReadAt = ts
+        } else {
+            clamped.lastReadAt = Date().timeIntervalSince1970 * 1000
+        }
         positions[path] = clamped
         revision &+= 1
         if persists { saver.schedule() }

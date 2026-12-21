@@ -919,6 +919,50 @@ import zlib
         #expect((outside["ok"] as? Bool) == false)
         #expect((outside["error"] as? String) == "不允许下载到书库以外的目录")
     }
+
+    @Test func positionLastReadAtAndOfflineRoutes() async throws {
+        // 1. 旧版 positions.json（无 lastReadAt 字段）可兼容解码
+        let legacyJSON = Data("{\"progress\":0.35,\"chapterId\":\"c1\",\"ratio\":0.2}".utf8)
+        let decoded = try JSONDecoder().decode(ReadingPosition.self, from: legacyJSON)
+        #expect(decoded.progress == 0.35)
+        #expect(decoded.lastReadAt == nil)
+
+        // 2. 保存阅读位置后自动补齐或保留 lastReadAt，并随 /api/library 下发
+        let path = "/tmp/gull-test-recent.epub"
+        let book = LibraryBook(filePath: path, title: "测试最近阅读", folderPath: "/tmp", createdAt: 100)
+        let libStore = LibraryStore(ephemeralBooks: [book])
+        let posStore = PositionStore(ephemeralPositions: [:])
+        let server = WebServer(libraryStore: libStore, positionStore: posStore, highlightStore: HighlightStore(ephemeralByBook: [:]))
+        let bookId = WebServer.bookId(for: path)
+
+        let explicitTs: Double = 1_760_000_000_000
+        let putBody = try JSONSerialization.data(withJSONObject: [
+            "progress": 0.42,
+            "chapterId": "ch2",
+            "ratio": 0.5,
+            "lastReadAt": explicitTs,
+        ])
+        let saveRes = await server.handle(HTTPRequest(method: "PUT", path: "/api/books/\(bookId)/position", query: [:], headers: [:], body: putBody))
+        #expect(saveRes.status == 200)
+        let saveObj = try Self.jsonDict(from: saveRes)
+        #expect((saveObj["lastReadAt"] as? Double) == explicitTs)
+
+        let libRes = await server.handle(HTTPRequest(method: "GET", path: "/api/library", query: [:], headers: [:], body: Data()))
+        #expect(libRes.status == 200)
+        let libObj = try Self.jsonDict(from: libRes)
+        let books = libObj["books"] as? [[String: Any]] ?? []
+        #expect((books.first?["lastReadAt"] as? Double) == explicitTs)
+
+        // 3. 静态路由放行 /sw.js、/manifest.webmanifest、/icon.svg 并附带正确响应头
+        let swRes = await server.handle(HTTPRequest(method: "GET", path: "/sw.js", query: [:], headers: [:], body: Data()))
+        #expect(swRes.status == 200)
+        #expect(swRes.headers["Service-Worker-Allowed"] == "/")
+        let manifestRes = await server.handle(HTTPRequest(method: "GET", path: "/manifest.webmanifest", query: [:], headers: [:], body: Data()))
+        #expect(manifestRes.status == 200)
+        #expect((manifestRes.headers["Content-Type"] ?? "").contains("manifest+json"))
+        let iconRes = await server.handle(HTTPRequest(method: "GET", path: "/icon.svg", query: [:], headers: [:], body: Data()))
+        #expect(iconRes.status == 200)
+    }
 }
 
 // zlib CLI 封装的纯函数部分：参数拼装、输出解析、代理与目录快照对比。
