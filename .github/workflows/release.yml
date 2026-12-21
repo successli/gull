@@ -1,76 +1,126 @@
 name: Release
 
-# Pushed by scripts/release.sh: builds, signs, notarizes and publishes the
-# tagged version, with the appcast.xml that Sparkle reads.
+# 自用定制版发布链：在 GitHub macos-26 runner 上使用 ad-hoc 签名打包
+# arm64 .zip 并创建 GitHub Release，不依赖 Apple Developer ID 公证与 Sparkle 私钥。
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布标签（例如 v3.4.3-custom.1）'
+        required: true
+        default: 'v3.4.3-custom.1'
+      prerelease:
+        description: '标记为预发布（Pre-release）'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
 
 jobs:
   release:
     runs-on: macos-26
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      # The newest Xcode on the runner; the project needs the macOS 26 SDK
-      # or later.
-      - name: Select Xcode
+      - name: Resolve release tag and version
+        id: meta
         run: |
-          xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Release tag=$TAG version=$VERSION"
+
+      - name: Select latest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$xcode" ] && [ -d /Applications/Xcode.app ]; then
+            xcode="/Applications/Xcode.app"
+          fi
+          echo "Using Xcode: $xcode"
           sudo xcode-select -s "$xcode"
           xcodebuild -version
 
-      # The Developer ID certificate, in a keychain that lives only for
-      # this job.
-      - name: Import signing certificate
-        env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      - name: Build Release app (ad-hoc signed)
         run: |
-          keychain=$RUNNER_TEMP/signing.keychain-db
-          password=$(uuidgen)
-          echo "$CSC_LINK" | base64 --decode > $RUNNER_TEMP/certificate.p12
-          security create-keychain -p "$password" $keychain
-          security set-keychain-settings -lut 21600 $keychain
-          security unlock-keychain -p "$password" $keychain
-          # The certificate may have no password; the secret is optional.
-          security import $RUNNER_TEMP/certificate.p12 -k $keychain -P "${CSC_KEY_PASSWORD:-}" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -k "$password" $keychain >/dev/null
-          security list-keychains -d user -s $keychain $(security list-keychains -d user | tr -d '"')
-          identity=$(security find-identity -v -p codesigning $keychain | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')
-          test -n "$identity"
-          echo "DEVELOPER_ID=$identity" >> $GITHUB_ENV
+          xcodebuild \
+            -project Gull.xcodeproj \
+            -scheme Gull \
+            -configuration Release \
+            -derivedDataPath build/release \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            ENABLE_HARDENED_RUNTIME=NO \
+            build
+          codesign -v build/release/Build/Products/Release/Gull.app
 
-      # An annotated tag's message is the notes; otherwise build-release.sh
-      # lists the commits since the previous tag.
-      - name: Release notes
-        run: |
-          if [ "$(git cat-file -t "$GITHUB_REF_NAME")" = tag ]; then
-            git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > $RUNNER_TEMP/notes.md
-            echo "NOTES_FILE=$RUNNER_TEMP/notes.md" >> $GITHUB_ENV
-          fi
-
-      - name: Build, sign and notarize
+      - name: Package zip and release notes
         env:
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-        run: scripts/build-release.sh "${GITHUB_REF_NAME#v}" $NOTES_FILE
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist
+          ZIP_NAME="Gull-${VERSION}-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent \
+            build/release/Build/Products/Release/Gull.app \
+            "dist/${ZIP_NAME}"
+          (cd dist && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS.txt)
 
-      - name: Publish
+          {
+            echo "## Gull ${VERSION}（自用定制版 / macOS arm64）"
+            echo ""
+            echo "### 安装说明"
+            echo "- 下载 \`${ZIP_NAME}\` 解压后将 \`Gull.app\` 拖入 \`/Applications/\`。"
+            echo "- 本包为 ad-hoc 签名（无 Apple 公证），首次在 macOS 打开如遇门禁提示，请在终端执行："
+            echo "  \`\`\`bash"
+            echo "  xattr -dr com.apple.quarantine /Applications/Gull.app"
+            echo "  \`\`\`"
+            echo "- Mac mini 无头后台模式：\`/Applications/Gull.app/Contents/MacOS/Gull --headless\`（默认监听 \`:8789\`）。"
+            echo ""
+            echo "### 近期提交"
+            PREV_TAG=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || git tag --sort=-v:refname | grep -v "^${TAG}$" | head -1 || true)
+            if [ -n "$PREV_TAG" ]; then
+              git log --no-merges --pretty=format:"- %s (%h)" "${PREV_TAG}..HEAD"
+            else
+              git log --no-merges -n 15 --pretty=format:"- %s (%h)"
+            fi
+            echo ""
+          } > dist/notes.md
+
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
         run: |
-          version=${GITHUB_REF_NAME#v}
-          gh release create "$GITHUB_REF_NAME" dist/Gull-$version.dmg dist/Gull-$version.zip dist/appcast.xml \
-            --title "Gull $version" --notes-file dist/notes.md
-
-      - name: Clean up keychain
-        if: always()
-        run: security delete-keychain $RUNNER_TEMP/signing.keychain-db || true
+          ZIP_PATH="dist/Gull-${VERSION}-arm64.zip"
+          PRERELEASE_FLAG=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_PATH" dist/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --notes-file dist/notes.md
+          else
+            gh release create "$TAG" "$ZIP_PATH" dist/SHA256SUMS.txt \
+              --title "Gull ${VERSION}" \
+              --notes-file dist/notes.md \
+              --target "$GITHUB_SHA" \
+              $PRERELEASE_FLAG
+          fi
