@@ -16,6 +16,7 @@
 
 ## 最近完成
 
+- 2026-12-22 10:02：完成手机网页端首页减法与整体 UI/布局重构（`mobile.{html,css,js}`）：移除首页无反馈的 `AA` 排版按钮改为轻量单图标明暗切换，隐藏手机顶栏重复「找书」入口并将底栏「找书」改为云下载图标；手机端页头改为随滚动自然收起，排序按钮收归「全部书库」工具条；修复「继续阅读」与「最近阅读」第 1 本重复展示、移除首页多余的已下载摘要卡并压扁继续阅读卡片；瘦身手机阅读态顶栏移除重叠抽屉按钮；排版与分享弹窗全中文化并在手机端改为贴底上拉 Sheet，同时补齐封面 1px 内描边与弱化网格 `EPUB` 噪音；已重签部署至 Mac mini `/Applications/Gull.app` 并重启 `com.successli.gull`。
 - 2026-12-21 20:40：完成 4 项手机端交互细化：移除顶栏滚动与点击正文自动隐藏（`#reader-top-bar` 常驻可见）；手机端「找书」改为普通层贴合底部导航栏上方，保留底栏随时切换并高亮当前 Tab；新增打开书籍滑入与返回书架退出/淡入动画（尊重 `prefers-reduced-motion`）；分享拉取原书时优先复用并写入 `Cache API`，下载完成即刻记入「已下载」记录与角标，分享弹窗同步识别离线/已下载原书状态。
 - 2026-12-21 20:35：补充全端显式「返回首页」入口，阅读态顶栏新增独立 `首页` 胶囊按钮（桌面端与侧边栏折叠并列，手机端替代单纯 `<` 箭头），侧边栏与抽屉顶部 `Gull` 标题同步改为可点击回首页按钮。
 - 2026-12-21 20:23：增强手机端阅读体验，新增「书架首页（继续阅读大卡 + 最近阅读横滑 + 全部书库网格/列表）」与「书架 / 最近 / 已下载 / 找书」4 栏底导；后端 `ReadingPosition` 增加向后兼容的可选 `lastReadAt` 时间戳并放行 PWA 静态路由（`/sw.js`、`/manifest.webmanifest`、`/icon.svg`）；基于 `IndexedDB + Cache API + Service Worker` 实现手机端一键离线缓存（正文、图片、封面、PDF）、占用空间统计、删除与断网阅读进度自动补传，并单列「已导出原书记录」区分系统导出与本机离线；同时修复后台/隐藏标签页下 `rAF` 挂起导致阅读进度停在 `0%` 的隐患。
@@ -28,6 +29,7 @@
 
 ## 最近验证
 
+- 2026-12-22 10:02：完成 `node --check mobile.js` 与 `git diff --check` 零错误检查；Chrome CDP 模拟 `390×844` @2x 手机视口截图验收首页浅色／深色、阅读态顶栏（书名可用宽度 `117px`）、排版与分享底部 Sheet（贴底 `bottom=844px`、全中文）全部通过；同步重签 Mac mini `/Applications/Gull.app`（`codesign --verify --deep --strict` 通过）并重启 `com.successli.gull` 后，直连 `https://mac-mini.tail5bfd16.ts.net:8446/` 端到端核验通过（`scrollWidth=390`、`allShelfTop=540`、无重复第 1 本、控制台零错误，`/api/health` 43 本书，常驻 `0.0%` CPU / 约 `99 MB` 内存）。
 - 2026-12-21 20:40：更新 `mobile.{css,js}` 并同步重签至 Mac mini `/Applications/Gull.app`；内置浏览器双 `390×750` 视口实测验收：「找书」打开后紧贴底部导航栏上方（`zlibBottom=692` / `tabBarTop=691`）且高亮「找书」，切到「已下载」自动收起；打开书籍触发 `.is-entering` 滑入动画，滚动 `2500px` 并点击正文后顶栏仍固定在 `top=0`、`transform: none`；触发下载原书后 `exportedHistory` 即刻写入并刷新 `share-offline-status`，控制台零错误。
 - 2026-12-21 20:35：更新 `mobile.{html,css,js}` 并同步重签至 Mac mini `/Applications/Gull.app`；内置浏览器实测桌面阅读态与 `390×750` 手机阅读态顶栏均清晰显示 `首页` 按钮且零溢出（`371 / 371px`），桌面与手机端点击均即时回到书架首页、清空 `#book/...` hash，控制台零错误。
 - 2026-12-21 20:23：Mac mini Release 构建（`-jobs 2`）零错误通过，`GullTests/WebServerTests` 7/7 全部通过（含新增 `positionLastReadAtAndOfflineRoutes`）；新版已覆盖部署至 Mac mini `/Applications/Gull.app` 并经 `com.successli.gull` 拉起，实测 `:8789` 与 Tailscale Serve `https://mac-mini.tail5bfd16.ts.net:8446/` 均正常返回 `/sw.js`（含 `Service-Worker-Allowed: /`）、`/manifest.webmanifest`、`/icon.svg`；内置浏览器完成桌面与双 390×750 手机视口截图验收：18 本历史进度书籍全部展示于「最近」视图，离线下载《三联生活周刊（2025年第22期）》全部 101 个资源（15.5 MB）写入 `IndexedDB + Cache API` 并在「已下载」清晰可管，重新打开阅读页毫秒级恢复至 `58%`（`scrollY=109412`）。待主人 iPhone 真机复测断网离线阅读与添加到主屏幕体验。

@@ -664,6 +664,14 @@ function applyAppearanceAndStyle() {
 
   const themeMeta = $('theme-color-meta');
   if (themeMeta) themeMeta.content = theme.background;
+  document.documentElement.dataset.resolvedTheme = mode;
+
+  const themeToggleBtn = $('home-theme-toggle-btn');
+  if (themeToggleBtn) {
+    const nextLabel = mode === 'dark' ? '切换到浅色模式' : '切换到深色模式';
+    themeToggleBtn.title = nextLabel;
+    themeToggleBtn.setAttribute('aria-label', nextLabel);
+  }
 
   $('font-size-val').textContent = `${state.prefs.fontSize}px`;
   $('font-size-slider').value = String(state.prefs.fontSize);
@@ -870,37 +878,23 @@ function renderHeroContinue(book) {
   const info = document.createElement('div');
   info.className = 'hero-info';
 
+  const topRow = document.createElement('div');
+  topRow.className = 'hero-top-row';
+
   const eyebrow = document.createElement('div');
   eyebrow.className = 'hero-eyebrow';
   const rel = formatRelativeTime(book.lastReadAt);
   eyebrow.textContent = rel ? `继续阅读 · ${rel}` : '继续阅读';
+
+  topRow.append(eyebrow, makeOfflineActionButton(book));
 
   const title = document.createElement('h2');
   title.className = 'hero-title';
   title.textContent = book.title;
 
   const pct = Math.round((book.progress || 0) * 100);
-  const meta = document.createElement('div');
-  meta.className = 'hero-meta';
-  const parts = [];
-  if (book.format) parts.push(book.format.toUpperCase());
-  if (book.finished) parts.push('已读完');
-  else if (pct > 0) parts.push(`已读 ${pct}%`);
-  else parts.push('刚刚打开');
-  meta.textContent = parts.join(' · ');
-
-  if (book.isOffline) {
-    const pill = document.createElement('span');
-    pill.className = 'status-pill is-offline';
-    pill.textContent = '已离线';
-    meta.appendChild(pill);
-  }
-  if (book.pendingSync) {
-    const pill = document.createElement('span');
-    pill.className = 'status-pill is-pending';
-    pill.textContent = '待同步';
-    meta.appendChild(pill);
-  }
+  const foot = document.createElement('div');
+  foot.className = 'hero-foot';
 
   const track = document.createElement('div');
   track.className = 'hero-progress-track';
@@ -909,20 +903,25 @@ function renderHeroContinue(book) {
   fill.style.width = `${Math.max(book.progress > 0 ? 3 : 0, Math.min(100, pct))}%`;
   track.appendChild(fill);
 
-  const actions = document.createElement('div');
-  actions.className = 'hero-actions';
-  const readBtn = document.createElement('button');
-  readBtn.type = 'button';
-  readBtn.className = 'primary-btn';
-  readBtn.textContent = pct > 0 ? '继续阅读' : '开始阅读';
-  readBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openBook(book.id);
-  });
-  actions.appendChild(readBtn);
-  actions.appendChild(makeOfflineActionButton(book));
+  const meta = document.createElement('div');
+  meta.className = 'hero-meta';
+  const parts = [];
+  const fmt = (book.format || '').toUpperCase();
+  if (fmt && fmt !== 'EPUB') parts.push(fmt);
+  if (book.finished) parts.push('已读完');
+  else if (pct > 0) parts.push(`已读 ${pct}%`);
+  else parts.push('刚刚打开');
+  meta.textContent = parts.join(' · ');
 
-  info.append(eyebrow, title, meta, track, actions);
+  if (book.pendingSync) {
+    const pill = document.createElement('span');
+    pill.className = 'status-pill is-pending';
+    pill.textContent = '待同步';
+    meta.appendChild(pill);
+  }
+
+  foot.append(track, meta);
+  info.append(topRow, title, foot);
   el.append(cover, info);
   el.onclick = () => openBook(book.id);
 }
@@ -930,8 +929,8 @@ function renderHeroContinue(book) {
 function renderRecentRail(recentBooks) {
   const section = $('shelf-recent-section');
   const rail = $('shelf-recent-rail');
-  // 第一本已在继续阅读大卡展示，如果只有 1 本则不重复显示横滑区
-  const items = recentBooks.length > 1 ? recentBooks.slice(0, 12) : [];
+  // 第 1 本已在继续阅读大卡展示，横滑区从第 2 本开始避免首屏重复
+  const items = recentBooks.length > 1 ? recentBooks.slice(1, 13) : [];
   if (!items.length) {
     section.hidden = true;
     return;
@@ -964,37 +963,6 @@ function renderRecentRail(recentBooks) {
     card.addEventListener('click', () => openBook(book.id));
     rail.appendChild(card);
   }
-}
-
-function renderDownloadedSummary(downloadedBooks) {
-  const section = $('shelf-downloaded-section');
-  const card = $('shelf-downloaded-summary');
-  if (!downloadedBooks.length) {
-    section.hidden = true;
-    return;
-  }
-  section.hidden = false;
-  card.innerHTML = '';
-
-  const covers = document.createElement('div');
-  covers.className = 'dl-summary-covers';
-  for (const b of downloadedBooks.slice(0, 4)) {
-    covers.appendChild(makeCoverElement('dl-mini-cover', b));
-  }
-
-  const totalBytes = downloadedBooks.reduce((s, b) => s + (b.cachedBytes || 0), 0);
-  const text = document.createElement('div');
-  text.className = 'dl-summary-text';
-  const title = document.createElement('div');
-  title.className = 'dl-summary-title';
-  title.textContent = `已离线保存 ${downloadedBooks.length} 本书`;
-  const sub = document.createElement('div');
-  sub.className = 'dl-summary-sub';
-  sub.textContent = `${formatBytes(totalBytes) || '已就绪'} · 断网也能打开阅读`;
-  text.append(title, sub);
-
-  card.append(covers, text);
-  card.onclick = () => setHomeTab('downloaded');
 }
 
 function createShelfListRow(book, mode = 'all') {
@@ -1140,16 +1108,28 @@ function renderShelfAll(books) {
     title.className = 'grid-title';
     title.textContent = book.title;
 
-    const meta = document.createElement('div');
-    meta.className = 'grid-meta';
     const pct = Math.round((book.progress || 0) * 100);
-    const left = document.createElement('span');
-    left.textContent = (book.format || 'BK').toUpperCase();
-    const right = document.createElement('span');
-    right.textContent = book.finished ? '已读' : (pct > 0 ? `${pct}%` : (book.pinned ? '置顶' : ''));
-    meta.append(left, right);
+    const fmt = (book.format || '').toUpperCase();
+    const formatText = fmt && fmt !== 'EPUB' ? fmt : '';
+    const statusText = book.finished ? '已读完' : (pct > 0 ? `${pct}%` : (book.pinned ? '置顶' : ''));
 
-    main.append(cover, title, meta);
+    main.append(cover, title);
+    if (formatText || statusText) {
+      const meta = document.createElement('div');
+      meta.className = 'grid-meta';
+      if (formatText) {
+        const fmtTag = document.createElement('span');
+        fmtTag.className = 'grid-format-tag';
+        fmtTag.textContent = formatText;
+        meta.appendChild(fmtTag);
+      }
+      if (statusText) {
+        const stat = document.createElement('span');
+        stat.textContent = statusText;
+        meta.appendChild(stat);
+      }
+      main.appendChild(meta);
+    }
     card.appendChild(main);
     grid.appendChild(card);
   }
@@ -1278,7 +1258,6 @@ function renderHomeView() {
 
   renderHeroContinue(q ? null : recentAll[0] || null);
   renderRecentRail(q ? [] : recentAll);
-  renderDownloadedSummary(q ? [] : downloadedAll);
   renderShelfAll(visibleAll);
   renderRecentTab(visibleRecent);
   renderDownloadedTab(visibleDownloaded, visibleExported);
@@ -2407,7 +2386,7 @@ $('mobile-sidebar-home-btn').addEventListener('click', () => {
   closeReaderToHome();
   setHomeTab('shelf');
 });
-$('mobile-reader-drawer-btn').addEventListener('click', openDrawer);
+$('mobile-reader-drawer-btn')?.addEventListener('click', openDrawer);
 drawerCloseBtn.addEventListener('click', closeDrawer);
 drawer.addEventListener('click', (e) => {
   if (!drawerSheet.contains(e.target)) closeDrawer();
@@ -2799,6 +2778,12 @@ $('home-sort-btn').addEventListener('click', cycleSort);
 $('desktop-refresh-btn').addEventListener('click', () => loadLibrary(false));
 $('mobile-refresh-btn').addEventListener('click', () => loadLibrary(false));
 $('home-refresh-btn').addEventListener('click', () => loadLibrary(false));
+$('home-theme-toggle-btn')?.addEventListener('click', () => {
+  const next = resolvedScheme() === 'dark' ? 'light' : 'dark';
+  state.prefs.scheme = next;
+  applyAppearanceAndStyle();
+  showToast(next === 'dark' ? '已切换深色模式' : '已切换浅色模式');
+});
 
 document.querySelectorAll('[data-home-tab]').forEach((btn) => {
   btn.addEventListener('click', () => setHomeTab(btn.dataset.homeTab));
@@ -2807,7 +2792,6 @@ document.querySelectorAll('[data-sidebar-tab]').forEach((btn) => {
   btn.addEventListener('click', () => setSidebarTab(btn.dataset.sidebarTab));
 });
 $('see-all-recent-btn').addEventListener('click', () => setHomeTab('recent'));
-$('see-all-dl-btn').addEventListener('click', () => setHomeTab('downloaded'));
 
 $('layout-grid-btn').addEventListener('click', () => {
   state.shelfLayout = 'grid';
