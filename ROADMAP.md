@@ -4,11 +4,11 @@
 
 ## 当前阶段
 
-日常稳定底座（低维护）：定制版 Gull 已在 Mac mini 由 LaunchAgent `com.successli.gull` 以 `--headless` 无头常驻（`/Applications/Gull.app`，`:8789` / Tailscale Serve `:8446`，常驻约 70 MB 内存），手机端阅读与 Z-Library 搜书下载入库已真机验收通过；已发布首个自用版 GitHub Release `v3.4.3-custom.1`。
+日常稳定底座（低维护）：定制版 Folio（`successli/gull`，`macOS 14.0+` arm64）已双机对齐 `origin/main`（`23de395`），Mac mini 由 LaunchAgent `com.successli.gull` 以 `--headless` 无头常驻（`/Applications/Gull.app`，`:8789` / Tailscale Serve `:8446`，常驻约 93 MB 内存），MacBook Air 已装好极简全鼠标桌面版并备好 `build/dist/Folio-macOS14-arm64.dmg`。
 
 ## 进行中
 
-- Air 桌面端收尾：待 MacBook Air 亮屏补跑 `xcodebuild test`（`WebServerTests` / `ZLibServiceTests`）、桌面端 Z-Library 弹窗目视验收并清理临时 `git stash`（`pre-sync-20261221`）。
+- 待主人于 MacBook Air 试用极简全鼠标桌面版并将 `Folio-macOS14-arm64.dmg` 装至家人 macOS 14/15 电脑做真机目视复核。
 
 ## 待办
 
@@ -16,8 +16,8 @@
 
 ## 最近完成
 
+- 2026-12-27 21:26（`ae00965`、`23de395`）：完成双机同步收口与线上更新：① 分两笔提交并推送手机端 Folio 改动（`ae00965`）与桌面端 macOS 14+ 极简全鼠标改造（`23de395`）至 `origin/main`；② 优雅停服原子替换 Mac mini `/Applications/Gull.app` 并重启 `com.successli.gull`；③ 经 SSH 将 MacBook Air 仓 fast-forward 对齐 `origin/main`、清理历史 `stash@{0}`（`pre-sync-20261221`）、在 Air 本机 Release 重编覆盖 `/Applications/Gull.app` 并拉起运行，同时同步 `build/dist/Folio-macOS14-arm64.dmg` 至 Air 供隔空投送装机。
 - 2026-12-27 21:19：完成 **Folio 桌面端「极简纯净全鼠标版」改造与 `macOS 14.0+` 向下兼容打包**（面向家人日常高频阅读，完整保留 `--headless` 手机端服务）：① 新增 `Compatibility.swift` 跨版本适配层并将工程部署目标降至 `macOS 14.0`（arm64），禁用 Sparkle 自动拉取上游更新防止覆盖定制版；② 彻底移除桌面端所有高亮入口（工具栏、右键、菜单、面板），默认隐藏工具栏「网页服务／Z-Library」（收归设置页折叠「高级选项」），全桌面界面简体中文化；③ 新增高颜值封面书架首页 `LibraryHomeView.swift`（继续阅读大卡、全书库即时搜索、全部／在读／收藏／已读完筛选、封面网格与列表切换、单本／多本电子书一键导入与拖拽导入、新建分类／移动分类／改名／安全移至废纸篓全鼠标菜单），侧边栏补齐「我的书架」入口、「最近阅读」与实时进度百分比；④ 上线工具栏实时「外观与主题」弹出卡片，新增 6 套浅色简洁主题（纯白／暖米／羊皮纸／淡青／晨雾／浅樱）＋ 4 套柔和深色主题（柔墨／深炭／松烟／静夜）、苹方／宋体／楷体／冬青黑中文字体、13--26 pt 步进字号、版心宽、首行缩进与两端对齐；⑤ 强化全鼠标阅读与搜索（翻页模式左右边缘点击与悬浮 `‹ / ›` 按钮、底部柔和鼠标控制条切章／切模式／专注收侧栏、书内搜索结果统计与鼠标「上一处／下一处」跳转、长目录筛选），并打包 `build/dist/Folio-macOS14-arm64.dmg`。
-
 - 2026-12-22 16:10：为 Folio 新增**微信读书风格 3D 封面原地展开翻书进阅读页动效**与**前后端结构化定位日志**（`WebServer.swift`＋`mobile.{css,js}`＋`sw.js` 升至 `gull-shell-v5`）：① 点击书架封面卡时原地测量坐标并创建 3D 书本层（`.folio-book-launch`），封面绕左书脊轴先轻掀再彻底翻开露出当前主题纸面与正文（与真实加载并行，慢书自动展示纸面标题加载条，加载失败则优雅合回原封面；返回书架改为柔和微缩淡出）；② `WebServer.swift` 新增直写 `stderr`（`~/Library/Logs/gull-headless.err.log`）的结构化 `[FolioWeb]` 错误／慢请求／`POST /api/client-log` 前端错误日志；`mobile.js` 补齐 `Load failed` 等常见错误的中文翻译、瞬时网络断开自动重试一次与 `window.__folioDiagLogs` 诊断队列；已重编部署至 Mac mini `/Applications/Gull.app` 并重启 `com.successli.gull`（未提交／未推送）。
 - 2026-12-22 15:49：为 Folio 网页／手机阅读端新增克制微动效体系（`mobile.css`＋`mobile.js`＋`sw.js` 升至 `gull-shell-v4`）：封面卡与继续阅读大卡悬停轻浮与按压回弹、书架 Tab 与网格／列表切换轻淡入及前 10 张封面轻错峰浮现、按钮／底导图标微弹与明暗切换图标旋转、进度条宽度平滑过渡、Toast 弹性浮起淡出、桌面 Popover 缩放淡入与高亮跳转定位脉冲，全程尊重 `prefers-reduced-motion`；已重签部署至 Mac mini `/Applications/Gull.app` 并重启 `com.successli.gull`（未提交／未推送）。
 - 2026-12-22 15:36：完成轻量品牌改名为 **Folio**（零数据丢失，保留底层 `me.limboy.gull` Bundle ID、书库路径、LaunchAgent 与手机离线缓存键名）：同步更新 macOS App 显示名与界面（`Info.plist` `CFBundleDisplayName`、`MainMenu.swift`、`AboutWindow.swift`、`WindowViews.swift`、`ZLibSheetView.swift`、`WebServer.swift` `/api/health`）、手机网页端与 PWA（`mobile.html`、`manifest.webmanifest`、`icon.svg`、`reader.html`、`mobile.js` 提示文案、`sw.js` 外壳缓存升至 `gull-shell-v2` 并保留 `gull-book-assets-v1`），以及北辰服务卡片（`beichen/services.json` `Folio 阅读`）；已于 Mac mini Release 重编并覆盖部署 `/Applications/Gull.app` 重启 `com.successli.gull`（未提交／未推送）。
@@ -34,8 +34,8 @@
 
 ## 最近验证
 
+- 2026-12-27 21:26：Mac mini 停服替换 `/Applications/Gull.app` 后 `codesign --verify --deep --strict` 通过，重启 `com.successli.gull` 实测 `http://127.0.0.1:8789/api/health` 与 `https://mac-mini.tail5bfd16.ts.net:8446/api/health` 均返回 `ok: true`、`app: "Folio"`、`booksCount: 43`（`/sw.js` 为 `gull-shell-v5`，常驻 `0.0%` CPU / 约 `93 MB` 内存）；MacBook Air 拉齐 `23de395` 且工作区与 stash 均清空，本机 Release 编译（34s）通过、原子替换 `/Applications/Gull.app` 后 `codesign`、`minos = 14.0` 与实机拉起（约 `105 MB` 内存）均正常，`Folio-macOS14-arm64.dmg`（`5.7 MB`）已落盘双机 `build/dist/`。边界：待家人 macOS 14/15 实机安装目视复核。
 - 2026-12-27 21:19：`node --check Gull/Resources/Web/reader.js` 与 `git diff --check` 零错误；`xcodebuild` `macOS 14.0` arm64 Release 构建零错误通过、`GullTests` 52/52 测试通过（1.53s）；`otool -l` 确认 `LC_BUILD_VERSION minos 14.0`、`Info.plist` 确认 `LSMinimumSystemVersion=14.0` / `CFBundleDisplayName=Folio` / `SUEnableAutomaticChecks=NO`；产出 `build/dist/Folio-macOS14-arm64.dmg`（5.7 MB，`codesign --verify --deep --strict` 通过）；独立只读盲审（Claude `glm-5.4[1m]`）确认零 critical/high 并已修复翻页热区遮挡、移动分类闪切／独立窗口跟随、macOS 14 顶距兜底与书架视图记忆 4 项问题；Mac mini 线上无头服务 `:8789/api/health` 保持正常（43 本书）。边界：MacBook Air 与老婆 macOS 14/15 实机安装目视验收待主人装机后复核。
-
 - 2026-12-22 16:10：Mac mini `-jobs 2` Release 编译（25s）通过、`codesign --verify --deep --strict` 通过并重启 `com.successli.gull`（`/sw.js` 升至 `gull-shell-v5`）；内置 WebKit 浏览器实测：① 点击书架封面触发 `.folio-book-launch`（`is-expanding` → 3D 翻开 → 无缝进入《三联生活周刊》89,087 字正文并彻底清理过渡层，截图目视验收通过）；② 点击「首页」柔和微缩返回书架无残留；③ 点击异常书《Make Time》（`d45485e57fa1e930`）验证失败后封面自动合回、弹出中文提示「打开失败：书籍文件损坏或格式异常（非标准 EPUB）」，同时在 `~/Library/Logs/gull-headless.err.log` 实测落盘 3 条带北京时间与书名／错误详情的 `[FolioWeb]` 服务端与客户端诊断日志。边界：未提交／未推送，手机真机体验待主人复核。
 - 2026-12-22 15:49：`node --check mobile.js sw.js` 与 `git diff --check` 通过；同步 Web 资源重签 `/Applications/Gull.app`（`codesign --verify --deep --strict` 通过）并重启 `com.successli.gull`，`/sw.js` 返回 `gull-shell-v4`；内置 WebKit 浏览器实测全链路动效并截深色模式图目视复验：提前捕获并修复了 `loading="lazy"` 封面图 `opacity: 0` 卡空白框与 `color-mix()` 顶栏／侧栏主题异步闪烁两个 WebKit 真机问题，修复后 52 张封面全部锐利渲染、深浅色全区域瞬间同步切换、Tab 切回 10 张错峰入场、列表／网格切换、Toast 弹性显现并自动消隐、控制台零报错。边界：未提交／未推送，手机真机与 macOS 桌面端 SwiftUI 动画未改动。
 - 2026-12-22 15:36：Mac mini `-jobs 2` Release 构建零错误通过（31s），停止旧进程后覆盖部署 `/Applications/Gull.app` 且 `codesign --verify --deep --strict` 通过，`CFBundleDisplayName` 确认为 `Folio`；重启 `com.successli.gull` 后 `:8789/api/health` 与 Tailscale Serve `https://mac-mini.tail5bfd16.ts.net:8446/api/health` 均返回 `app: "Folio"`、`booksCount: 43`、`headless: true`（常驻约 101 MB 内存），`/manifest.webmanifest` 返回 `Folio 阅读` / `Folio`；内置 WebKit 浏览器访问 `http://127.0.0.1:8789/` 截图目视验收通过（侧栏与主标题均为 `Folio`、43 本书／18 本最近阅读／1 本已离线书完整保留、可见旧名 `Gull` 残留 `0`、横向溢出 `false`、控制台零报错）；北辰 `service-links.test.mjs` 4/4 通过且 `/api/services` 已实时展示 `Folio 阅读`。边界：未提交／未推送，MacBook Air 桌面端待后续同步，手机主屏旧 PWA 图标需删旧重加刷新名称。
