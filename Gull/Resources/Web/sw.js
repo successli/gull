@@ -1,5 +1,5 @@
 // Gull 手机端 Service Worker：缓存应用壳与已下载书籍的静态资源（封面 / 图片 / PDF）
-const SHELL_CACHE = 'gull-shell-v1';
+const SHELL_CACHE = 'gull-shell-v5';
 const ASSET_CACHE = 'gull-book-assets-v1';
 const SHELL_URLS = [
   '/',

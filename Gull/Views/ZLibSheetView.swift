@@ -215,7 +215,7 @@ struct ZLibSheetView: View {
                 ContentUnavailableView {
                     Label("搜索并下载电子书", systemImage: "book")
                 } description: {
-                    Text("输入书名或作者开始搜索，下载后将自动加入 Gull 书库。")
+                    Text("输入书名或作者开始搜索，下载后将自动加入 Folio 书库。")
                 }
             } else if books.isEmpty {
                 ContentUnavailableView {

@@ -305,9 +305,54 @@ final class WebServer {
         })
     }
 
+    // MARK: - 结构化定位日志（直写 stderr，落入 ~/Library/Logs/gull-headless.err.log）
+
+    private static let logDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+
+    private static func sanitizeLogText(_ raw: String, maxLen: Int = 300) -> String {
+        let cleaned = raw
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.count <= maxLen { return cleaned }
+        return String(cleaned.prefix(maxLen)) + "…"
+    }
+
+    private func logDiagnostic(_ level: String, _ message: String) {
+        let ts = Self.logDateFormatter.string(from: Date())
+        let line = "[\(ts)] [FolioWeb] [\(level)] \(Self.sanitizeLogText(message, maxLen: 600))\n"
+        if let data = line.data(using: .utf8) {
+            try? FileHandle.standardError.write(contentsOf: data)
+        }
+    }
+
     // MARK: - 路由分发
 
     func handle(_ req: HTTPRequest) async -> HTTPResponse {
+        let start = CFAbsoluteTimeGetCurrent()
+        let response = await dispatch(req)
+        let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+
+        // 记录 5xx 服务端异常、非常规 4xx 与慢请求，避免刷屏又确保问题可追溯
+        if response.status >= 500 {
+            let snippet = String(data: response.body.prefix(240), encoding: .utf8) ?? ""
+            logDiagnostic("ERROR", "\(req.method) \(req.path) -> \(response.status) (\(elapsedMs)ms) body=\(snippet)")
+        } else if response.status >= 400 && !req.path.hasSuffix("/cover") && req.path != "/favicon.ico" {
+            let snippet = String(data: response.body.prefix(180), encoding: .utf8) ?? ""
+            logDiagnostic("WARN", "\(req.method) \(req.path) -> \(response.status) (\(elapsedMs)ms) body=\(snippet)")
+        } else if req.path.hasPrefix("/api/") && elapsedMs >= 1500 {
+            logDiagnostic("SLOW", "\(req.method) \(req.path) -> \(response.status) (\(elapsedMs)ms)")
+        }
+        return response
+    }
+
+    private func dispatch(_ req: HTTPRequest) async -> HTTPResponse {
         if req.method == "OPTIONS" {
             return HTTPResponse(status: 204, reason: "No Content", headers: Self.corsHeaders(), body: Data())
         }
@@ -330,16 +375,27 @@ final class WebServer {
             }
         }
 
-        // 2. 健康检查
+        // 2. 健康检查与前端错误诊断上报
         if (req.method == "GET" || req.method == "HEAD") && path == "/api/health" {
             return maybeHead(jsonResponse([
                 "ok": true,
-                "app": "Gull",
+                "app": "Folio",
                 "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.4.3",
                 "booksCount": libraryStore.books.count,
                 "port": Int(activePort),
                 "headless": AppDelegate.shared?.isHeadless ?? false,
             ], acceptsGzip: acceptsGzip), isHead: req.method == "HEAD")
+        }
+
+        if req.method == "POST" && path == "/api/client-log" {
+            if req.body.count <= 2048,
+               let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any] {
+                let ctx = Self.sanitizeLogText(String(describing: obj["context"] ?? "client"), maxLen: 80)
+                let msg = Self.sanitizeLogText(String(describing: obj["message"] ?? ""), maxLen: 260)
+                let extra = Self.sanitizeLogText(String(describing: obj["detail"] ?? ""), maxLen: 200)
+                logDiagnostic("CLIENT", "context=\(ctx) msg=\(msg) detail=\(extra)")
+            }
+            return jsonResponse(["ok": true])
         }
 
         // 3. 书库列表
@@ -859,6 +915,7 @@ final class WebServer {
 
             return jsonDataResponse(fullJSON, isGzipped: false)
         } catch {
+            logDiagnostic("ERROR", "book request failed bookId=\(bookId) title=\"\(book.title)\" file=\"\(book.url.lastPathComponent)\" error=\(error)")
             return HTTPResponse.jsonError(status: 500, message: error.localizedDescription)
         }
     }
@@ -881,6 +938,7 @@ final class WebServer {
             headers["Cache-Control"] = "public, max-age=86400"
             return HTTPResponse(status: 200, reason: "OK", headers: headers, body: resource.data)
         } catch {
+            logDiagnostic("ERROR", "book request failed bookId=\(bookId) title=\"\(book.title)\" file=\"\(book.url.lastPathComponent)\" error=\(error)")
             return HTTPResponse.jsonError(status: 500, message: error.localizedDescription)
         }
     }

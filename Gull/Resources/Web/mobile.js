@@ -95,19 +95,219 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const isMobile = () => window.matchMedia('(max-width: 767px)').matches;
 
+function formatLoadError(err) {
+  const raw = String(err?.message || err || '').trim();
+  const lower = raw.toLowerCase();
+  if (lower.includes('load failed') || lower.includes('failed to fetch') || lower.includes('networkerror')) {
+    return '网络连接中断，请稍后重试（若服务刚重启请刷新页面）';
+  }
+  if (lower.includes('not a zip archive')) {
+    return '书籍文件损坏或格式异常（非标准 EPUB）';
+  }
+  return raw || '未知错误';
+}
+
+function reportClientError(context, detail = {}) {
+  const entry = {
+    time: new Date().toISOString(),
+    context,
+    ...detail,
+  };
+  try {
+    console.error('[Folio]', context, entry);
+    window.__folioDiagLogs = window.__folioDiagLogs || [];
+    window.__folioDiagLogs.push(entry);
+    if (window.__folioDiagLogs.length > 20) window.__folioDiagLogs.shift();
+  } catch {}
+  if (navigator.onLine) {
+    try {
+      fetch('/api/client-log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          context,
+          message: String(detail.message || ''),
+          detail: JSON.stringify({ bookId: detail.bookId, title: detail.title, status: detail.status }),
+        }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
+  }
+}
+
+let activeBookLaunch = null;
+let openBookSeq = 0;
+
+function cleanupBookLaunch() {
+  if (!activeBookLaunch) return;
+  clearTimeout(activeBookLaunch.waitTimer);
+  clearTimeout(activeBookLaunch.finishTimer);
+  activeBookLaunch.root?.remove();
+  activeBookLaunch = null;
+}
+
+function startBookLaunchTransition(bookMeta, originEl) {
+  cleanupBookLaunch();
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return null;
+
+  const vw = window.innerWidth || 390;
+  const vh = window.innerHeight || 844;
+  let rect = null;
+  if (originEl && typeof originEl.getBoundingClientRect === 'function') {
+    const r = originEl.getBoundingClientRect();
+    if (r.width >= 16 && r.height >= 16 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw) {
+      rect = r;
+    }
+  }
+  if (!rect) {
+    // 无具体封面来源时（如 hash 直达）从屏幕中央精致书本比例起飞
+    const w = Math.min(136, vw * 0.34);
+    const h = w * 1.4;
+    rect = { left: (vw - w) / 2, top: (vh - h) / 2, width: w, height: h };
+  }
+
+  const root = document.createElement('div');
+  root.className = 'folio-book-launch';
+  root.setAttribute('aria-hidden', 'true');
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'folio-launch-backdrop';
+
+  const bookEl = document.createElement('div');
+  bookEl.className = 'folio-launch-book';
+  const sx = Math.max(0.05, rect.width / vw);
+  const sy = Math.max(0.05, rect.height / vh);
+  const initialTransform = `translate3d(${rect.left}px, ${rect.top}px, 0) scale(${sx}, ${sy})`;
+  bookEl.style.transform = initialTransform;
+  bookEl.style.borderRadius = `${Math.round(8 / Math.min(sx, sy))}px`;
+
+  const pages = document.createElement('div');
+  pages.className = 'folio-launch-pages';
+  const pageTitle = document.createElement('div');
+  pageTitle.className = 'folio-launch-pages-title';
+  pageTitle.textContent = bookMeta?.title || '正在翻开…';
+  const pageBar = document.createElement('div');
+  pageBar.className = 'folio-launch-pages-bar';
+  pages.append(pageTitle, pageBar);
+
+  const cover = document.createElement('div');
+  cover.className = 'folio-launch-cover';
+
+  const front = document.createElement('div');
+  front.className = 'folio-launch-cover-front';
+  const existingImg = originEl?.querySelector?.('img');
+  const coverSrc = existingImg?.currentSrc || existingImg?.src || bookMeta?.coverUrl;
+  if (coverSrc) {
+    const img = document.createElement('img');
+    img.src = coverSrc;
+    img.alt = '';
+    img.onerror = () => {
+      img.remove();
+      const fb = document.createElement('div');
+      fb.className = 'folio-launch-cover-fallback';
+      fb.textContent = bookMeta?.title || coverFallbackLabel(bookMeta);
+      front.appendChild(fb);
+    };
+    front.appendChild(img);
+  } else {
+    const fb = document.createElement('div');
+    fb.className = 'folio-launch-cover-fallback';
+    fb.textContent = bookMeta?.title || coverFallbackLabel(bookMeta);
+    front.appendChild(fb);
+  }
+
+  const back = document.createElement('div');
+  back.className = 'folio-launch-cover-back';
+
+  cover.append(front, back);
+  bookEl.append(pages, cover);
+  root.append(backdrop, bookEl);
+  document.body.appendChild(root);
+
+  const startAt = performance.now();
+  // 强制首帧布局落位后触发平滑放大＋预掀封面
+  void root.offsetWidth;
+  root.classList.add('is-expanding');
+
+  const ctrl = {
+    root,
+    bookEl,
+    initialTransform,
+    startAt,
+    waitTimer: setTimeout(() => {
+      if (activeBookLaunch === ctrl && !root.classList.contains('is-opening')) {
+        root.classList.add('is-waiting');
+      }
+    }, 340),
+    finishTimer: null,
+    async reveal() {
+      if (activeBookLaunch !== ctrl) return;
+      clearTimeout(ctrl.waitTimer);
+      root.classList.remove('is-waiting');
+      // 确保阶段 1 展开至少播放 260ms，翻书衔接自然不跳帧
+      const elapsed = performance.now() - startAt;
+      if (elapsed < 260) {
+        await new Promise((r) => setTimeout(r, 260 - elapsed));
+      }
+      if (activeBookLaunch !== ctrl) return;
+      root.classList.add('is-opening');
+      await new Promise((r) => setTimeout(r, 240));
+      if (activeBookLaunch !== ctrl) return;
+      root.classList.add('is-revealing');
+      ctrl.finishTimer = setTimeout(() => {
+        if (activeBookLaunch === ctrl) cleanupBookLaunch();
+      }, 240);
+    },
+    abort() {
+      if (activeBookLaunch !== ctrl) return;
+      clearTimeout(ctrl.waitTimer);
+      root.classList.remove('is-expanding', 'is-waiting', 'is-opening');
+      root.classList.add('is-aborting');
+      bookEl.style.transform = initialTransform;
+      ctrl.finishTimer = setTimeout(() => {
+        if (activeBookLaunch === ctrl) cleanupBookLaunch();
+      }, 250);
+    },
+  };
+  activeBookLaunch = ctrl;
+  return ctrl;
+}
+
+function playClassAnim(el, className, durationMs = 260) {
+  if (!el) return;
+  el.classList.remove(className);
+  void el.offsetWidth;
+  el.classList.add(className);
+  const key = `_anim_${className}`;
+  clearTimeout(el[key]);
+  el[key] = setTimeout(() => el.classList.remove(className), durationMs);
+}
+
+let shouldStaggerShelf = true;
+
 function hideToast() {
   clearTimeout(showToast._t);
+  clearTimeout(showToast._hideT);
   const el = $('toast');
-  if (el) el.hidden = true;
+  if (el) {
+    el.classList.remove('is-visible');
+    el.hidden = true;
+  }
 }
 
 function showToast(msg, duration = 2200) {
   const el = $('toast');
   if (!el) return;
+  clearTimeout(showToast._t);
+  clearTimeout(showToast._hideT);
   el.textContent = msg;
   el.hidden = false;
-  clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => { el.hidden = true; }, duration);
+  void el.offsetWidth;
+  el.classList.add('is-visible');
+  showToast._t = setTimeout(() => {
+    el.classList.remove('is-visible');
+    showToast._hideT = setTimeout(() => { el.hidden = true; }, 220);
+  }, duration);
 }
 
 async function api(url, options = {}) {
@@ -768,7 +968,7 @@ async function loadLibrary(silent = false) {
       if (state.offlineMap.size > 0) {
         showToast('暂无法连接服务端，已展示手机离线书库');
       } else {
-        showToast('连接 Gull 服务失败');
+        showToast('连接 Folio 服务失败');
       }
     }
   }
@@ -802,6 +1002,7 @@ function refreshAllViews() {
 
 function setHomeTab(tab) {
   closeZLibModal();
+  const changed = state.homeTab !== tab;
   state.homeTab = tab;
   document.querySelectorAll('[data-home-tab]').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.homeTab === tab);
@@ -810,7 +1011,12 @@ function setHomeTab(tab) {
   $('home-panel-shelf').hidden = tab !== 'shelf';
   $('home-panel-recent').hidden = tab !== 'recent';
   $('home-panel-downloaded').hidden = tab !== 'downloaded';
+  if (changed && tab === 'shelf') shouldStaggerShelf = true;
   renderHomeView();
+  if (changed) {
+    const activePanel = $(`home-panel-${tab}`);
+    playClassAnim(activePanel, 'is-tab-entering', 240);
+  }
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
@@ -923,7 +1129,7 @@ function renderHeroContinue(book) {
   foot.append(track, meta);
   info.append(topRow, title, foot);
   el.append(cover, info);
-  el.onclick = () => openBook(book.id);
+  el.onclick = () => openBook(book.id, true, cover);
 }
 
 function renderRecentRail(recentBooks) {
@@ -960,7 +1166,7 @@ function renderRecentRail(recentBooks) {
     sub.textContent = book.finished ? '已读完' : (rel || (pct > 0 ? `${pct}%` : '刚打开'));
 
     card.append(cover, title, sub);
-    card.addEventListener('click', () => openBook(book.id));
+    card.addEventListener('click', () => openBook(book.id, true, cover));
     rail.appendChild(card);
   }
 }
@@ -972,9 +1178,9 @@ function createShelfListRow(book, mode = 'all') {
   const main = document.createElement('button');
   main.type = 'button';
   main.className = 'shelf-row-main';
-  main.addEventListener('click', () => openBook(book.id));
 
   const cover = makeCoverElement('shelf-row-cover', book, { showProgressBar: true });
+  main.addEventListener('click', () => openBook(book.id, true, cover));
   const info = document.createElement('div');
   info.className = 'shelf-row-info';
 
@@ -1029,7 +1235,7 @@ function createShelfListRow(book, mode = 'all') {
     openBtn.type = 'button';
     openBtn.className = 'row-action-btn is-offline';
     openBtn.textContent = '阅读';
-    openBtn.addEventListener('click', () => openBook(book.id));
+    openBtn.addEventListener('click', () => openBook(book.id, true, cover));
 
     const rmBtn = document.createElement('button');
     rmBtn.type = 'button';
@@ -1061,7 +1267,7 @@ function renderShelfAll(books) {
       ? '没有匹配关键词的书籍。'
       : (state.isOfflineNetwork
         ? '当前离线且暂无已下载书籍，联网后即可浏览全部书库并离线保存。'
-        : '暂无书籍，请点击右上角「Z-Library 找书」或在 Mac 端 Gull 添加书库文件夹。');
+        : '暂无书籍，请点击右上角「Z-Library 找书」或在 Mac 端 Folio 添加书库文件夹。');
     if (!state.filter.trim() && !state.isOfflineNetwork) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -1080,30 +1286,44 @@ function renderShelfAll(books) {
     ...sortBooks(books.filter((b) => !b.pinned)),
   ];
 
+  const animateCards = shouldStaggerShelf && !state.filter.trim();
+  shouldStaggerShelf = false;
+
   if (state.shelfLayout === 'list') {
     const list = document.createElement('div');
     list.className = 'book-list-container';
-    for (const book of ordered) list.appendChild(createShelfListRow(book, 'all'));
+    ordered.forEach((book, idx) => {
+      const row = createShelfListRow(book, 'all');
+      if (animateCards && idx < 10) {
+        row.classList.add('is-stagger-item');
+        row.style.setProperty('--stagger-i', String(idx));
+      }
+      list.appendChild(row);
+    });
     container.appendChild(list);
     return;
   }
 
   const grid = document.createElement('div');
   grid.className = 'book-grid';
-  for (const book of ordered) {
+  ordered.forEach((book, idx) => {
     const card = document.createElement('div');
     card.className = 'grid-card';
+    if (animateCards && idx < 10) {
+      card.classList.add('is-stagger-item');
+      card.style.setProperty('--stagger-i', String(idx));
+    }
 
     const main = document.createElement('button');
     main.type = 'button';
     main.className = 'grid-card-main';
-    main.addEventListener('click', () => openBook(book.id));
 
     const cover = makeCoverElement('grid-cover', book, {
       showOfflineBadge: true,
       showFinishedBadge: true,
       showProgressBar: true,
     });
+    main.addEventListener('click', () => openBook(book.id, true, cover));
     const title = document.createElement('div');
     title.className = 'grid-title';
     title.textContent = book.title;
@@ -1132,7 +1352,7 @@ function renderShelfAll(books) {
     }
     card.appendChild(main);
     grid.appendChild(card);
-  }
+  });
   container.appendChild(grid);
 }
 
@@ -1197,9 +1417,9 @@ function renderDownloadedTab(downloadedBooks, exportedBooks) {
     const main = document.createElement('button');
     main.type = 'button';
     main.className = 'shelf-row-main';
-    main.addEventListener('click', () => openBook(rec.id));
 
     const cover = makeCoverElement('shelf-row-cover', rec);
+    main.addEventListener('click', () => openBook(rec.id, true, cover));
     const info = document.createElement('div');
     info.className = 'shelf-row-info';
 
@@ -1501,6 +1721,8 @@ function triggerEnterAnimation(el) {
 }
 
 function closeReaderToHome() {
+  openBookSeq++;
+  cleanupBookLaunch();
   if (!document.body.classList.contains('in-reader')) {
     closeZLibModal();
     return;
@@ -1541,12 +1763,18 @@ function closeReaderToHome() {
   }
 }
 
-async function openBook(bookId, pushHash = true) {
+async function openBook(bookId, pushHash = true, originEl = null) {
   if (state.currentBook?.id === bookId) return;
+  const seq = ++openBookSeq;
   flushPosition(true);
   state.isRestoringPosition = true;
   state.positionDirty = false;
   clearTimeout(state.saveTimer);
+
+  const meta = state.books.find((b) => b.id === bookId) || state.offlineMap.get(bookId) || { id: bookId };
+  const launch = !document.body.classList.contains('in-reader')
+    ? startBookLaunchTransition(meta, originEl)
+    : null;
 
   let book = null;
   let loadedFromOffline = false;
@@ -1556,26 +1784,51 @@ async function openBook(bookId, pushHash = true) {
     return rec?.data || null;
   };
 
+  const fetchContentWithRetry = async () => {
+    try {
+      return await api(`/api/books/${bookId}/content`);
+    } catch (firstErr) {
+      // 瞬时网络抖动或服务重启窗口：仅对无 HTTP 状态码的网络错误自动重试一次
+      if (!firstErr?.status && navigator.onLine) {
+        await new Promise((r) => setTimeout(r, 380));
+        if (seq !== openBookSeq) throw firstErr;
+        return await api(`/api/books/${bookId}/content`);
+      }
+      throw firstErr;
+    }
+  };
+
   if (!navigator.onLine) {
     book = await tryLoadOffline();
     loadedFromOffline = Boolean(book);
     if (!book) {
-      state.isRestoringPosition = false;
-      showToast('当前离线，这本书还没有下载到手机');
+      if (seq === openBookSeq) {
+        launch?.abort();
+        state.isRestoringPosition = false;
+        showToast('当前离线，这本书还没有下载到手机');
+      }
       return;
     }
   } else {
-    showToast('正在打开…');
+    if (!launch) showToast('正在打开…');
     try {
-      book = await api(`/api/books/${bookId}/content`);
+      book = await fetchContentWithRetry();
       state.libraryReachable = true;
       updateNetworkUI();
     } catch (err) {
+      if (seq !== openBookSeq) return;
       book = await tryLoadOffline();
       loadedFromOffline = Boolean(book);
       if (!book) {
+        launch?.abort();
         state.isRestoringPosition = false;
-        showToast('打开失败：' + err.message);
+        reportClientError('openBook', {
+          bookId,
+          title: meta?.title || '',
+          status: err?.status || 0,
+          message: String(err?.message || err),
+        });
+        showToast('打开失败：' + formatLoadError(err), 3400);
         return;
       }
       state.libraryReachable = false;
@@ -1583,6 +1836,8 @@ async function openBook(bookId, pushHash = true) {
       showToast('服务端暂不可达，已从离线缓存打开');
     }
   }
+
+  if (seq !== openBookSeq) return;
 
   book.position = mergePositionWithLocal(bookId, book.position);
   state.currentBook = book;
@@ -1599,7 +1854,9 @@ async function openBook(bookId, pushHash = true) {
   $('reader-top-bar').classList.remove('is-hidden');
   $('reader-bottom-bar').classList.remove('is-hidden');
   $('btn-share').hidden = false;
-  triggerEnterAnimation($('reader-stage'));
+  if (!launch) {
+    triggerEnterAnimation($('reader-stage'));
+  }
   triggerEnterAnimation($('reader-top-bar'));
   updateShareOfflineDot();
   updateBookActionButtons();
@@ -1618,6 +1875,7 @@ async function openBook(bookId, pushHash = true) {
     $('reader-chapter-title').textContent = state.currentBookOffline ? 'PDF 文档 · 已离线' : 'PDF 文档';
     renderInspector();
     if (!loadedFromOffline) hideToast();
+    if (launch) await launch.reveal();
     return;
   }
 
@@ -1628,6 +1886,7 @@ async function openBook(bookId, pushHash = true) {
   injectBookCSS(book.css || '');
   renderAllChapters(book);
   if (!loadedFromOffline) hideToast();
+  if (launch) await launch.reveal();
 }
 
 function injectBookCSS(css) {
@@ -1990,6 +2249,7 @@ function renderInspector() {
         const mark = document.querySelector(`mark.gull-hl[data-hl-id="${CSS.escape(hl.id)}"]`);
         const sec = document.getElementById('chapter-' + hl.chapterId);
         (mark || sec)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (mark) playClassAnim(mark, 'is-flash', 800);
         closePopover('inspector-popover');
       });
       li.querySelector('.hl-del-btn').addEventListener('click', async () => {
@@ -2469,7 +2729,7 @@ async function loadZLibStatus() {
     renderZLibDirectories();
     if (!zlib.available) {
       setZLibQuota('不可用', true);
-      showZLibError(`服务端未安装 zlib 命令行工具，请先在运行 Gull 的 Mac 上安装 zlib CLI${data.cliPath ? `（配置路径：${data.cliPath}）` : ''}。`);
+      showZLibError(`服务端未安装 zlib 命令行工具，请先在运行 Folio 的 Mac 上安装 zlib CLI${data.cliPath ? `（配置路径：${data.cliPath}）` : ''}。`);
     }
   } catch (err) {
     zlib.available = false;
@@ -2781,6 +3041,7 @@ $('home-refresh-btn').addEventListener('click', () => loadLibrary(false));
 $('home-theme-toggle-btn')?.addEventListener('click', () => {
   const next = resolvedScheme() === 'dark' ? 'light' : 'dark';
   state.prefs.scheme = next;
+  playClassAnim($('home-theme-toggle-btn'), 'is-spinning', 360);
   applyAppearanceAndStyle();
   showToast(next === 'dark' ? '已切换深色模式' : '已切换浅色模式');
 });
@@ -2794,14 +3055,18 @@ document.querySelectorAll('[data-sidebar-tab]').forEach((btn) => {
 $('see-all-recent-btn').addEventListener('click', () => setHomeTab('recent'));
 
 $('layout-grid-btn').addEventListener('click', () => {
+  if (state.shelfLayout === 'grid') return;
   state.shelfLayout = 'grid';
   try { localStorage.setItem(SHELF_LAYOUT_KEY, 'grid'); } catch {}
   renderHomeView();
+  playClassAnim($('shelf-all-container')?.firstElementChild, 'is-layout-switching', 240);
 });
 $('layout-list-btn').addEventListener('click', () => {
+  if (state.shelfLayout === 'list') return;
   state.shelfLayout = 'list';
   try { localStorage.setItem(SHELF_LAYOUT_KEY, 'list'); } catch {}
   renderHomeView();
+  playClassAnim($('shelf-all-container')?.firstElementChild, 'is-layout-switching', 240);
 });
 
 $('clear-offline-btn').addEventListener('click', clearAllOfflineBooks);

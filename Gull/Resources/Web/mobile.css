@@ -2234,3 +2234,417 @@ mark.gull-hl {
     padding-bottom: var(--safe-bottom);
   }
 }
+
+/* ---------- Folio 微动效体系（克制、GPU 合成、尊重 prefers-reduced-motion） ---------- */
+.hero-continue {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.22s ease,
+    border-color 0.22s ease;
+}
+.hero-cover {
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.26s ease;
+}
+.rail-cover,
+.grid-cover {
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.24s ease;
+}
+.shelf-row-card,
+.book-row {
+  transition: transform 0.16s ease,
+    background-color 0.16s ease,
+    border-color 0.16s ease;
+}
+
+.seg-btn,
+.tab-bar-btn,
+.capsule-btn,
+.aa-capsule,
+.icon-capsule,
+.shelf-sort-btn,
+.row-action-btn,
+.swatch,
+.primary-btn,
+.ghost-btn {
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+.hero-progress-fill,
+.cover-progress-fill,
+.mini-progress > span {
+  transition: width 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Toast 胶囊弹性进出场（由 .is-visible 控制显隐，不挡点击） */
+.toast {
+  opacity: 0;
+  transform: translate3d(-50%, 10px, 0) scale(0.95);
+  transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.toast.is-visible {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0) scale(1);
+}
+
+@keyframes folio-panel-in {
+  from {
+    opacity: 0.72;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes folio-card-rise {
+  from {
+    opacity: 0.78;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes tab-icon-pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}
+@keyframes theme-icon-spin {
+  0% { transform: rotate(-90deg) scale(0.84); }
+  65% { transform: rotate(12deg) scale(1.06); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+@keyframes popover-pop-in {
+  from {
+    opacity: 0.65;
+    transform: translate3d(0, -5px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@keyframes hl-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 20%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+@media (hover: hover) {
+  .hero-continue:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.08);
+    border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  }
+  .hero-continue:hover .hero-cover {
+    transform: scale(1.03);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+  }
+  .rail-card:hover .rail-cover,
+  .grid-card-main:hover .grid-cover {
+    transform: translateY(-4px) scale(1.02);
+    box-shadow: 0 10px 22px rgba(0, 0, 0, 0.15);
+  }
+  .swatch:hover {
+    transform: translateY(-1px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero-continue:active {
+    transform: scale(0.986);
+  }
+  .rail-card:active .rail-cover,
+  .grid-card-main:active .grid-cover {
+    transform: scale(0.96);
+  }
+  .shelf-row-card:active,
+  .book-row:active {
+    transform: scale(0.99);
+  }
+  .seg-btn:active:not(:disabled),
+  .tab-bar-btn:active:not(:disabled),
+  .capsule-btn:active:not(:disabled),
+  .aa-capsule:active:not(:disabled),
+  .icon-capsule:active:not(:disabled),
+  .shelf-sort-btn:active:not(:disabled),
+  .row-action-btn:active:not(:disabled),
+  .swatch:active:not(:disabled),
+  .primary-btn:active:not(:disabled),
+  .ghost-btn:active:not(:disabled) {
+    transform: scale(0.94);
+  }
+  .home-panel.is-tab-entering,
+  .book-grid.is-layout-switching,
+  .book-list-container.is-layout-switching {
+    animation: folio-panel-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .is-stagger-item {
+    animation: folio-card-rise 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: calc(var(--stagger-i, 0) * 18ms);
+  }
+  .tab-bar-btn.is-active svg {
+    animation: tab-icon-pop 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  #home-theme-toggle-btn.is-spinning svg {
+    animation: theme-icon-spin 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  mark.gull-hl.is-flash {
+    border-radius: 3px;
+    animation: hl-pulse 0.75s ease-out;
+  }
+}
+
+@media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
+  .gull-popover:is(:popover-open, .\:popover-open) {
+    animation: popover-pop-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-continue,
+  .hero-cover,
+  .rail-cover,
+  .grid-cover,
+  .shelf-row-card,
+  .book-row,
+  .seg-btn,
+  .tab-bar-btn,
+  .capsule-btn,
+  .aa-capsule,
+  .icon-capsule,
+  .shelf-sort-btn,
+  .row-action-btn,
+  .swatch,
+  .primary-btn,
+  .ghost-btn,
+  .hero-progress-fill,
+  .cover-progress-fill,
+  .mini-progress > span,
+  .toast {
+    transition: none;
+  }
+  .toast.is-visible {
+    transform: translateX(-50%);
+  }
+}
+
+/* ---------- 微信读书风格：3D 封面原地展开翻书进阅读页 ---------- */
+.folio-book-launch {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: auto;
+  overflow: hidden;
+  perspective: 1600px;
+  -webkit-perspective: 1600px;
+}
+.folio-launch-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(12, 13, 18, 0.32);
+  opacity: 0;
+  transition: opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.folio-book-launch.is-expanding .folio-launch-backdrop,
+.folio-book-launch.is-opening .folio-launch-backdrop {
+  opacity: 1;
+}
+.folio-book-launch.is-revealing .folio-launch-backdrop,
+.folio-book-launch.is-aborting .folio-launch-backdrop {
+  opacity: 0;
+  transition-duration: 0.22s;
+}
+
+.folio-launch-book {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100dvh;
+  transform-origin: 0 0;
+  transform-style: preserve-3d;
+  -webkit-transform-style: preserve-3d;
+  will-change: transform, opacity, border-radius;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.26);
+  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.38s ease,
+    opacity 0.22s ease;
+}
+.folio-book-launch.is-expanding .folio-launch-book,
+.folio-book-launch.is-opening .folio-launch-book,
+.folio-book-launch.is-revealing .folio-launch-book {
+  transform: translate3d(0, 0, 0) scale(1, 1) !important;
+  border-radius: 0 !important;
+  box-shadow: none;
+}
+.folio-book-launch.is-revealing .folio-launch-book {
+  opacity: 0;
+  pointer-events: none;
+}
+.folio-book-launch.is-aborting .folio-launch-book {
+  transition-duration: 0.24s;
+  opacity: 0.15;
+}
+
+/* 书本内页纸张层：与阅读器当前纸色无缝一致 */
+.folio-launch-pages {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--page-bg);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 28px;
+  overflow: hidden;
+  box-shadow: inset 18px 0 28px -18px rgba(0, 0, 0, 0.22);
+}
+.folio-launch-pages-title {
+  max-width: min(300px, 76vw);
+  text-align: center;
+  font-family: var(--book-font-family);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  opacity: 0;
+  transform: translate3d(0, 6px, 0);
+  transition: opacity 0.22s ease 0.14s, transform 0.22s ease 0.14s;
+}
+.folio-book-launch.is-waiting .folio-launch-pages-title {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+.folio-launch-pages-bar {
+  width: 48px;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.2s ease 0.18s;
+}
+.folio-book-launch.is-waiting .folio-launch-pages-bar {
+  opacity: 1;
+}
+.folio-launch-pages-bar::after {
+  content: '';
+  display: block;
+  width: 50%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  animation: folio-launch-pulse 1.1s ease-in-out infinite;
+}
+@keyframes folio-launch-pulse {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(200%); }
+}
+
+/* 3D 精装封面层：绕左侧书脊轴向外翻开 */
+.folio-launch-cover {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  transform-origin: left center;
+  transform-style: preserve-3d;
+  -webkit-transform-style: preserve-3d;
+  transform: rotateY(0deg);
+  will-change: transform, opacity;
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.26s ease;
+}
+.folio-book-launch.is-expanding .folio-launch-cover {
+  transform: rotateY(-28deg);
+}
+.folio-book-launch.is-opening .folio-launch-cover,
+.folio-book-launch.is-revealing .folio-launch-cover {
+  transform: rotateY(-122deg);
+  opacity: 0;
+  transition: transform 0.38s cubic-bezier(0.2, 0.88, 0.28, 1),
+    opacity 0.26s ease 0.12s;
+}
+.folio-book-launch.is-aborting .folio-launch-cover {
+  transform: rotateY(0deg);
+  transition-duration: 0.22s;
+}
+
+.folio-launch-cover-front,
+.folio-launch-cover-back {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  overflow: hidden;
+}
+.folio-launch-cover-front {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 16%, var(--surface)) 0%, var(--surface-muted) 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 4px 0 20px rgba(0, 0, 0, 0.2);
+}
+/* 左侧书脊压痕高光，增强翻书立体感 */
+.folio-launch-cover-front::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.22) 0%,
+    rgba(255, 255, 255, 0.22) 2.5%,
+    rgba(0, 0, 0, 0.08) 5%,
+    transparent 12%
+  );
+}
+.folio-launch-cover-front img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.folio-launch-cover-fallback {
+  padding: 18px;
+  text-align: center;
+  font-family: var(--book-font-family);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+.folio-launch-cover-back {
+  transform: rotateY(180deg);
+  background: color-mix(in srgb, var(--page-bg) 92%, var(--surface-muted));
+  box-shadow: inset -12px 0 24px rgba(0, 0, 0, 0.08);
+}
+
+/* 返回书架时改为柔和微缩淡出，与翻书展开呼应 */
+@keyframes reader-zoom-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.955);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reader-stage.is-leaving {
+    animation: reader-zoom-out 0.2s cubic-bezier(0.4, 0, 1, 1) both;
+  }
+}
