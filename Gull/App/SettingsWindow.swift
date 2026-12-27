@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Gull › Settings: the app's appearance (Auto, Light, Dark) and the reading
-/// theme used for each. There is one of it, and it is never restored at launch.
+/// Folio 设置窗口：外观与简洁阅读主题优先展示，高阶网络工具默认折叠，保持界面零压迫感。
 final class SettingsWindowController: NSWindowController {
     static let shared = SettingsWindowController()
 
@@ -12,7 +11,7 @@ final class SettingsWindowController: NSWindowController {
             styleMask: [.titled, .closable],
             backing: .buffered, defer: true
         )
-        window.title = "Settings"
+        window.title = "设置"
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.tabbingMode = .disallowed
@@ -37,71 +36,90 @@ private struct SettingsView: View {
     @Bindable private var zlib = ZLibService.shared
     @State private var isCheckingZLib = false
     @State private var zlibCheckResult: (ok: Bool, text: String)?
+    @State private var showAdvanced = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            section("Appearance") {
-                Picker("Appearance", selection: $settings.appearance) {
-                    ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                section("外观模式") {
+                    Picker("外观模式", selection: $settings.appearance) {
+                        ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-            }
-            section("Light Theme") {
-                ThemeRow(themes: ReaderTheme.light, selection: $settings.lightThemeId)
-            }
-            section("Dark Theme") {
-                ThemeRow(themes: ReaderTheme.dark, selection: $settings.darkThemeId)
-            }
-            Divider()
-            section("Web Server（手机网页阅读）") {
-                HStack(spacing: 12) {
-                    Toggle(server.isRunning ? "运行中（端口 \(server.activePort)）" : "已关闭", isOn: $server.enabled)
-                        .toggleStyle(.switch)
-                    Spacer()
-                    Text("端口")
-                        .foregroundStyle(.secondary)
-                    TextField("8789", text: $portText)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 72)
-                        .onSubmit { applyPort() }
-                    Button("应用") { applyPort() }
-                        .disabled(UInt16(portText) == nil || UInt16(portText) == server.port)
+                section("浅色简洁主题") {
+                    ThemeRow(themes: ReaderTheme.light, selection: $settings.lightThemeId)
                 }
-                if let err = server.lastError {
-                    Text(err).font(.caption).foregroundStyle(.red)
+                section("深色柔和主题") {
+                    ThemeRow(themes: ReaderTheme.dark, selection: $settings.darkThemeId)
                 }
-                if server.isRunning {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(server.accessURLs(), id: \.url) { item in
-                            HStack(spacing: 8) {
-                                Text(item.label)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 58, alignment: .leading)
-                                Text(item.url)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled)
+
+                Divider()
+
+                DisclosureGroup("高级选项（网页阅读服务与扩展）", isExpanded: $showAdvanced) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Toggle("在顶部工具栏显示「网页阅读服务」入口", isOn: $settings.showWebServerInToolbar)
+                            Toggle("在顶部工具栏显示「Z-Library 找书」入口", isOn: $settings.showZLibInToolbar)
+                        }
+                        .padding(.top, 8)
+
+                        Divider()
+
+                        section("网页阅读服务") {
+                            HStack(spacing: 12) {
+                                Toggle(server.isRunning ? "运行中（端口 \(server.activePort)）" : "已关闭", isOn: $server.enabled)
+                                    .toggleStyle(.switch)
                                 Spacer()
-                                Button("复制") {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(item.url, forType: .string)
+                                Text("端口")
+                                    .foregroundStyle(.secondary)
+                                TextField("8789", text: $portText)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 72)
+                                    .onSubmit { applyPort() }
+                                Button("应用") { applyPort() }
+                                    .disabled(UInt16(portText) == nil || UInt16(portText) == server.port)
+                            }
+                            if let err = server.lastError {
+                                Text(err).font(.caption).foregroundStyle(.red)
+                            }
+                            if server.isRunning {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ForEach(server.accessURLs(), id: \.url) { item in
+                                        HStack(spacing: 8) {
+                                            Text(item.label)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .frame(width: 58, alignment: .leading)
+                                            Text(item.url)
+                                                .font(.system(.caption, design: .monospaced))
+                                                .textSelection(.enabled)
+                                            Spacer()
+                                            Button("复制") {
+                                                NSPasteboard.general.clearContents()
+                                                NSPasteboard.general.setString(item.url, forType: .string)
+                                            }
+                                            .controlSize(.small)
+                                        }
+                                    }
                                 }
-                                .controlSize(.small)
+                                .padding(10)
+                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                             }
                         }
+
+                        Divider()
+                        section("Z-Library CLI") { zlibSection }
                     }
-                    .padding(10)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 }
+                .font(.subheadline.weight(.medium))
             }
-            Divider()
-            section("Z-Library CLI") { zlibSection }
+            .padding(24)
         }
-        .padding(24)
         .frame(width: 520)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: 330, maxHeight: showAdvanced ? 640 : 380)
     }
 
     // MARK: Z-Library
@@ -189,34 +207,44 @@ private struct SettingsView: View {
     }
 }
 
-/// The six themes for one appearance, as swatches showing their page and text colors.
-private struct ThemeRow: View {
+/// 主题色卡行，复用于设置窗口与工具栏外观弹出卡片。
+struct ThemeRow: View {
     let themes: [ReaderTheme]
     @Binding var selection: String
+    var swatchWidth: CGFloat = 68
+    var swatchHeight: CGFloat = 48
+    var spacing: CGFloat = 12
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: spacing) {
             ForEach(themes) { theme in
-                ThemeSwatch(theme: theme, isSelected: theme.id == selection) { selection = theme.id }
+                ThemeSwatch(
+                    theme: theme,
+                    isSelected: theme.id == selection,
+                    width: swatchWidth,
+                    height: swatchHeight
+                ) { selection = theme.id }
             }
         }
     }
 }
 
-private struct ThemeSwatch: View {
+struct ThemeSwatch: View {
     let theme: ReaderTheme
     let isSelected: Bool
+    var width: CGFloat = 68
+    var height: CGFloat = 48
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: 5) {
                 RoundedRectangle(cornerRadius: 10)
                     .fill(Color(hex: theme.background))
-                    .frame(width: 68, height: 50)
+                    .frame(width: width, height: height)
                     .overlay {
-                        Text("Aa")
-                            .font(.custom("Charter", size: 20))
+                        Text("文")
+                            .font(.system(size: width > 56 ? 18 : 15, weight: .medium, design: .serif))
                             .foregroundStyle(Color(hex: theme.text))
                     }
                     .overlay {
@@ -227,6 +255,7 @@ private struct ThemeSwatch: View {
                 Text(theme.name)
                     .font(.caption)
                     .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
             }
             .contentShape(Rectangle())
         }

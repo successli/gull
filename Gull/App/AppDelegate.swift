@@ -113,6 +113,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.showWindow(nil)
     }
 
+    /// 书籍在书库内移动分类时，同步更新已打开的独立窗口路径，防止继续写入旧路径进度。
+    func retargetBookWindow(from oldPath: String, to newPath: String) {
+        guard let controller = bookWindows.removeValue(forKey: oldPath) else { return }
+        bookWindows[newPath] = controller
+        controller.onClose = { [weak self] in self?.bookWindows[newPath] = nil }
+        controller.model.open(newPath)
+    }
+
     /// File 菜单入口：先确保书库窗口在前，再弹出 Z-Library 搜索面板。
     @objc func showZLibSearch(_ sender: Any?) {
         showLibrary(sender)
@@ -167,7 +175,7 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
             window.title = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         }
         let hosting = NSHostingController(rootView: root)
-        hosting.sceneBridgingOptions = [.toolbars, .title]
+        hosting.applyAdaptiveSceneBridging()
         window.contentViewController = hosting
         window.setContentSize(NSSize(width: 1100, height: 780))
 
@@ -204,13 +212,22 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
     // MARK: Commands
 
     @objc func toggleLibrarySidebar(_ sender: Any?) { state.toggleSidebar() }
+    @objc func showBookShelf(_ sender: Any?) {
+        model.openPanel = nil
+        state.showingHome = true
+    }
 
-    @objc func showContents(_ sender: Any?) { model.openPanel = .toc }
-    @objc func showHighlights(_ sender: Any?) { model.openPanel = .highlights }
-    @objc func findInBook(_ sender: Any?) { model.focusSearch() }
-    @objc func highlightSelectionCommand(_ sender: Any?) { model.highlightSelection() }
+    @objc func showContents(_ sender: Any?) {
+        state.showingHome = false
+        model.openPanel = .toc
+    }
+    @objc func findInBook(_ sender: Any?) {
+        state.showingHome = false
+        model.focusSearch()
+    }
     @objc func lookUpSelectionCommand(_ sender: Any?) { model.lookUpSelection() }
 
+    @objc func importBooksCommand(_ sender: Any?) { LibraryStore.shared.importBooksFromPanel(window: window) }
     @objc func addBookFolder(_ sender: Any?) { LibraryStore.shared.addFolderFromPanel(window: window) }
 
     @objc func biggerText(_ sender: Any?) { ReaderSettings.shared.stepFontSize(1) }
@@ -223,15 +240,16 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
         let settings = ReaderSettings.shared
         switch item.action {
         case #selector(toggleLibrarySidebar(_:)):
-            item.title = state.columnVisibility == .detailOnly ? "Show Library" : "Hide Library"
+            item.title = state.columnVisibility == .detailOnly ? "显示书库栏" : "隐藏书库栏"
             return kind == .library
-        case #selector(addBookFolder(_:)):
+        case #selector(showBookShelf(_:)):
+            return kind == .library && !state.showingHome
+        case #selector(addBookFolder(_:)), #selector(importBooksCommand(_:)):
             return kind == .library
-        case #selector(highlightSelectionCommand(_:)), #selector(lookUpSelectionCommand(_:)), #selector(findInBook(_:)),
-             #selector(showContents(_:)), #selector(showHighlights(_:)):
-            return model.hasBook
+        case #selector(lookUpSelectionCommand(_:)), #selector(findInBook(_:)), #selector(showContents(_:)):
+            return model.hasBook && !state.showingHome
         case #selector(biggerText(_:)), #selector(smallerText(_:)):
-            return !model.isPDF
+            return model.hasBook && !model.isPDF
         case #selector(toggleChapterScrollbar(_:)):
             item.state = settings.chapterScrollbar ? .on : .off
             return true

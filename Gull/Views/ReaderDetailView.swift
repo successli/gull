@@ -3,13 +3,16 @@ import PDFKit
 import SwiftUI
 import WebKit
 
-/// The reading area: the book surface, the chapter scrollbar beside it, and
-/// the footnote popover floating over it.
+/// 纯净阅读区域：正文画布 ＋ 右侧章节进度条 ＋ 全鼠标悬浮翻页与底部轻控条 ＋ 脚注弹窗。
 struct ReaderDetailView: View {
     @Bindable var model: ReaderModel
+    var windowState: WindowState? = nil
     @Bindable private var settings = ReaderSettings.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var toolbarHeight: CGFloat = 0
+    @State private var hoverLeftEdge = false
+    @State private var hoverRightEdge = false
+    @State private var hoverBottomBar = false
 
     private struct SettingsKey: Equatable {
         var style: ReadingStyle
@@ -27,45 +30,71 @@ struct ReaderDetailView: View {
         settings.chapterScrollbar && model.hasBook && !model.scrollMap.segments.isEmpty
     }
 
-    /// The width the chapter scrollbar takes at the trailing edge (bar, plus padding either side).
+    private var showsEdgePageButtons: Bool {
+        model.hasBook && (settings.paginated || model.isPDF)
+    }
+
     private static let scrollbarWidth: CGFloat = 18
 
     var body: some View {
         surface
-            // Measured here, outside the book's `ignoresSafeArea`, where the toolbar still
-            // shows up as a safe-area inset (inside it, the inset reads as zero).
-            .onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.top }) { toolbarHeight = $0 }
-            // Inside the safe area: with `obscuredContentInsets`, WebKit's client
-            // coordinates start below the toolbar too.
+            .adaptiveTopSafeAreaInset { toolbarHeight = $0 }
             .overlay { FootnoteOverlay(model: model) }
-            // Over the book rather than beside it, so the book (and the toolbar's blur
-            // of it) spans the full width. A PDF reserves the strip as an inset; a page
-            // already has the room in its side padding.
-            .overlay(alignment: .trailing) {
-                if showsScrollbar {
-                    ChapterScrollbar(map: model.scrollMap) { model.scrollTo(offset: $0) }
-                        .padding(.vertical, 12)
-                        .padding(.trailing, 8)
+            // 全鼠标左右翻页热区：鼠标移近左右边缘时浮现轻巧翻页圆钮
+            .overlay(alignment: .leading) {
+                if showsEdgePageButtons {
+                    EdgePageButton(direction: -1, hovered: $hoverLeftEdge) {
+                        model.turnPage(-1)
+                    }
                 }
             }
-        .background(Color(hex: theme.background))
-        .onChange(of: settingsKey, initial: true) { model.applySettings(settings, theme: theme) }
+            .overlay(alignment: .trailing) {
+                HStack(spacing: 0) {
+                    if showsEdgePageButtons {
+                        EdgePageButton(direction: 1, hovered: $hoverRightEdge) {
+                            model.turnPage(1)
+                        }
+                    }
+                    if showsScrollbar {
+                        ChapterScrollbar(map: model.scrollMap) { model.scrollTo(offset: $0) }
+                            .padding(.vertical, 12)
+                            .padding(.trailing, 8)
+                    }
+                }
+            }
+            // 底部柔和鼠标控制条：靠近底部浮现，移开自动淡出，全程鼠标点击即可切章/切模式/收侧栏
+            .overlay(alignment: .bottom) {
+                if model.hasBook {
+                    ReaderBottomMouseBar(
+                        model: model,
+                        windowState: windowState,
+                        hovered: $hoverBottomBar
+                    )
+                }
+            }
+            .background(Color(hex: theme.background))
+            .onChange(of: settingsKey, initial: true) { model.applySettings(settings, theme: theme) }
     }
 
     @ViewBuilder private var surface: some View {
         switch model.phase {
         case .empty:
             Placeholder {
-                Message(title: "No Book Open", systemImage: "book.closed",
+                Message(title: "尚未打开书籍", systemImage: "book.closed",
                         description: model.isStandalone
-                            ? "This book is no longer available."
-                            : "Choose a book from the sidebar, or open one with ⌘O.")
+                            ? "该书籍文件已不存在或已被移动。"
+                            : "点击左侧或书架中的任意书籍即可开始阅读。")
             }
         case .loading:
-            Placeholder { ProgressView().controlSize(.small) }
+            Placeholder {
+                VStack(spacing: 10) {
+                    ProgressView().controlSize(.regular)
+                    Text("正在打开书籍…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
         case .reflowable:
-            // The page runs under the toolbar, which blurs it like a scroll pocket;
-            // WebKit is told how much is covered so the text starts below it.
             HostedNSView(view: model.web.webView)
                 .ignoresSafeArea(.container, edges: .top)
                 .onChange(of: toolbarHeight, initial: true) { _, top in model.web.setTopInset(top) }
@@ -77,51 +106,195 @@ struct ReaderDetailView: View {
                 }
         case .failed(let message):
             Placeholder {
-                Message(title: "Couldn’t Open Book", systemImage: "exclamationmark.triangle", description: message)
+                Message(title: "无法打开此书籍", systemImage: "exclamationmark.triangle", description: message)
             }
         }
     }
 
-    /// What covers a PDF: the toolbar above, the chapter scrollbar at the trailing edge.
-    /// The strip is reserved whenever the scrollbar is turned on, not only once its
-    /// chapters are known, so the page doesn't shift when they arrive.
     private var coveredInsets: EdgeInsets {
         EdgeInsets(top: toolbarHeight, leading: 0, bottom: 0,
                    trailing: settings.chapterScrollbar ? Self.scrollbarWidth : 0)
     }
 }
 
-/// What fills the reader instead of a book. Over plain content the toolbar
-/// draws a separator line, so it sits in a scroll view whose top edge effect
-/// is hidden.
+/// 翻页 / PDF 模式下，鼠标移近阅读区左右两侧中部时显现柔和翻页按钮；
+/// 仅占中部 180pt 高度且点击透明区直接翻页，避免遮挡上下边缘文字与滚轮交互。
+private struct EdgePageButton: View {
+    let direction: Int
+    @Binding var hovered: Bool
+    let action: () -> Void
+
+    var body: some View {
+        ZStack(alignment: direction < 0 ? .leading : .trailing) {
+            Color.clear
+                .frame(width: 52, height: 180)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: action)
+            Button(action: action) {
+                Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 36, height: 36)
+                    .adaptiveGlassCircle(interactive: true)
+                    .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+            }
+            .buttonStyle(.plain)
+            .padding(direction < 0 ? .leading : .trailing, 10)
+            .opacity(hovered ? 1 : 0)
+            .scaleEffect(hovered ? 1 : 0.9)
+            .animation(.easeOut(duration: 0.16), value: hovered)
+            .help(direction < 0 ? "上一页" : "下一页")
+        }
+        .onHover { hovered = $0 }
+    }
+}
+
+/// 底部轻巧鼠标控制条：移近底部显示，移开淡出为极细进度提示，不打扰沉浸阅读。
+private struct ReaderBottomMouseBar: View {
+    @Bindable var model: ReaderModel
+    var windowState: WindowState?
+    @Bindable private var settings = ReaderSettings.shared
+    @Binding var hovered: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            if hovered {
+                HStack(spacing: 10) {
+                    if model.isPDF {
+                        barButton("chevron.left", help: "上一页") { model.turnPage(-1) }
+                        Text(model.pdfPageSummary ?? "\(model.progressPercent)%")
+                            .font(.caption.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 72)
+                        barButton("chevron.right", help: "下一页") { model.turnPage(1) }
+
+                        Divider().frame(height: 14)
+
+                        barButton("minus.magnifyingglass", help: "缩小") { settings.stepPDFZoom(-1) }
+                        barButton("arrow.left.and.right.square", help: "适合宽度") { settings.pdfZoom = .fitWidth }
+                        barButton("plus.magnifyingglass", help: "放大") { settings.stepPDFZoom(1) }
+                    } else {
+                        barButton("chevron.left", help: "上一章", disabled: !model.hasPreviousChapter) {
+                            model.goToPreviousChapter()
+                        }
+
+                        Button {
+                            model.openPanel = model.openPanel == .toc ? nil : .toc
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(model.currentTocTitle ?? model.title)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text("· \(model.progressPercent)%")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.caption.weight(.medium))
+                            .frame(maxWidth: 260)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击打开目录")
+
+                        barButton("chevron.right", help: "下一章", disabled: !model.hasNextChapter) {
+                            model.goToNextChapter()
+                        }
+
+                        Divider().frame(height: 14)
+
+                        barButton(
+                            settings.paginated ? "book.pages" : "scroll",
+                            help: settings.paginated ? "当前为双页翻书，点击切换上下滚动" : "当前为上下滚动，点击切换双页翻书"
+                        ) {
+                            settings.paginated.toggle()
+                        }
+                    }
+
+                    if let windowState {
+                        barButton(
+                            windowState.columnVisibility == .detailOnly ? "sidebar.left" : "arrow.up.left.and.arrow.down.right",
+                            help: windowState.columnVisibility == .detailOnly ? "显示书库栏" : "收起书库栏专注阅读"
+                        ) {
+                            windowState.toggleSidebar()
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .adaptiveGlassCapsule(interactive: true)
+                .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+                .padding(.bottom, 14)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            } else {
+                // 非悬停态只显示极淡的一行章节与百分比，零打扰
+                HStack(spacing: 6) {
+                    if let chapter = model.currentTocTitle, !chapter.isEmpty {
+                        Text(chapter)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 220)
+                        Text("·")
+                    }
+                    Text(model.isPDF ? (model.pdfPageSummary ?? "\(model.progressPercent)%") : "\(model.progressPercent)%")
+                        .monospacedDigit()
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary.opacity(0.65))
+                .padding(.bottom, 8)
+                .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: hovered ? 56 : 28)
+        .contentShape(Rectangle())
+        .onHover { isHover in
+            withAnimation(.easeOut(duration: 0.18)) {
+                hovered = isHover
+            }
+        }
+    }
+
+    private func barButton(_ symbol: String, help: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 0.9)
+        .help(help)
+    }
+}
+
 private struct Placeholder<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        // Sized from the proxy: `containerRelativeFrame` left the scroll view
-        // at a default 500pt wide, with its own edge line above it.
         GeometryReader { proxy in
             ScrollView {
                 content.frame(width: proxy.size.width, height: proxy.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .scrollEdgeEffectHidden(true, for: .top)
+            .adaptiveScrollEdgeHiddenTop()
         }
     }
 }
 
-/// Laid out like `ContentUnavailableView`, which scrolls internally and so
-/// brings its own edge line back.
 private struct Message: View {
     let title: String
     let systemImage: String
     let description: String
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             Image(systemName: systemImage)
                 .font(.system(size: 40))
-                .padding(.bottom, 10)
+                .padding(.bottom, 8)
             Text(title).font(.title3.bold())
             Text(description)
         }
@@ -139,7 +312,7 @@ struct HostedNSView: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-// MARK: - Footnote popover
+// MARK: - 脚注弹窗
 
 private struct FootnoteOverlay: View {
     @Bindable var model: ReaderModel
@@ -147,8 +320,6 @@ private struct FootnoteOverlay: View {
     var body: some View {
         GeometryReader { _ in
             if let footnote = model.footnote {
-                // The popover goes on the note-sized anchor, before `.position`:
-                // after it, the anchor is the whole overlay.
                 Color.clear
                     .frame(width: max(footnote.rect.width, 1), height: max(footnote.rect.height, 1))
                     .popover(isPresented: Binding(
@@ -158,7 +329,7 @@ private struct FootnoteOverlay: View {
                         ScrollView {
                             Text(footnote.text)
                                 .font(.system(size: 13))
-                                .lineSpacing(3)
+                                .lineSpacing(4)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(16)
@@ -174,11 +345,8 @@ private struct FootnoteOverlay: View {
     }
 }
 
-// MARK: - Chapter scrollbar
+// MARK: - 右侧章节进度条
 
-/// The segmented scrollbar that maps the whole book: one segment per TOC
-/// entry, sized by how much text it spans and filled as it is read. Click or
-/// drag to jump; hover to see the chapter name.
 struct ChapterScrollbar: View {
     let map: ScrollMap
     let onJump: (Double) -> Void
@@ -282,7 +450,7 @@ struct ChapterScrollbar: View {
                         .lineLimit(1)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .glassEffect(.regular, in: .rect(cornerRadius: 6))
+                        .adaptiveGlassRect(cornerRadius: 6)
                         .fixedSize()
                         .offset(x: -16, y: hover.y - 12)
                         .allowsHitTesting(false)
@@ -291,7 +459,7 @@ struct ChapterScrollbar: View {
         }
         .frame(width: 8)
         .accessibilityElement()
-        .accessibilityLabel("Chapter scrollbar")
-        .accessibilityValue(Text("\(Int(min(1, (map.viewportTop + map.viewportHeight) / max(map.total, 1)) * 100)) percent"))
+        .accessibilityLabel("章节进度条")
+        .accessibilityValue(Text("\(Int(min(1, (map.viewportTop + map.viewportHeight) / max(map.total, 1)) * 100))%"))
     }
 }

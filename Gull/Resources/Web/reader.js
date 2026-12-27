@@ -431,7 +431,13 @@
   }
 
   function turnPage(delta) {
-    goTo((spread + delta) * spreadWidth());
+    if (!ready) return;
+    if (paginated) {
+      goTo((spread + delta) * spreadWidth());
+    } else {
+      const step = Math.max(120, Math.floor(window.innerHeight * 0.85));
+      window.scrollBy({ top: delta * step, behavior: 'smooth' });
+    }
   }
 
   /** Page numbers under each page of the spread. */
@@ -440,10 +446,26 @@
     const [left, right] = folios.children;
     const total = columnCount();
     const first = spread * columnsPerSpread + 1;
-    left.textContent = first <= total ? String(first) : '';
-    right.textContent = columnsPerSpread > 1 && first + 1 <= total ? String(first + 1) : '';
+    left.textContent = first <= total ? `${first} / ${total}` : '';
+    right.textContent = columnsPerSpread > 1 && first + 1 <= total ? `${first + 1} / ${total}` : '';
     folios.classList.toggle('single', columnsPerSpread === 1);
   }
+
+  // 翻页模式下支持纯鼠标点击页面左右边缘（各 18% 热区）直接翻页，避免依赖键盘方向键。
+  document.addEventListener('click', (event) => {
+    if (!paginated || !ready || event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (event.target && event.target.closest && event.target.closest('a, button, input, img.epub-footnote')) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && selection.toString().trim().length > 0) return;
+    const width = window.innerWidth || 1;
+    const ratio = event.clientX / width;
+    if (ratio <= 0.18) {
+      turnPage(-1);
+    } else if (ratio >= 0.82) {
+      turnPage(1);
+    }
+  });
 
   // Arrow keys, space, Page Up/Down, Home and End turn pages. Shift-arrows are
   // left alone (they extend a selection), as is anything with a modifier.
@@ -573,7 +595,14 @@
     root.style.setProperty('--book-font-size', style.fontSize + 'px');
     root.style.setProperty('--book-line-height', String(style.lineHeight));
     root.style.setProperty('--book-para-spacing', style.paraSpacing + 'em');
+    if (style.maxWidthPx) {
+      root.style.setProperty('--book-max-width', style.maxWidthPx + 'px');
+    } else {
+      root.style.setProperty('--book-max-width', '760px');
+    }
     root.classList.toggle('full-width', !!style.fullWidth);
+    root.classList.toggle('indent-first-line', !!style.firstLineIndent);
+    root.classList.toggle('text-justify', style.textJustify !== false);
     paginated = !!style.paginated;
     layoutPages();
     const theme = style.theme;
@@ -585,6 +614,12 @@
       root.style.setProperty('--accent', theme.accent);
       root.style.setProperty('--border', theme.border);
     }
+  }
+
+  function setTopInset(top) {
+    const px = Number(top) > 0 ? Math.round(Number(top)) : 0;
+    root.style.setProperty('--top-inset', px + 'px');
+    if (ready) layoutChanged();
   }
 
   /** Restyles (or switches between scrolling and pages) without losing the reader's place. */
@@ -956,7 +991,9 @@
   window.Gull = {
     load,
     setStyle,
+    setTopInset,
     setScrollbarHidden,
+    turnPage,
     scrollToHref,
     scrollToOffset,
     setSearchTerms,

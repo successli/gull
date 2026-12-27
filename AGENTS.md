@@ -4,7 +4,7 @@
 
 ## 项目定位与核心功能
 
-基于上游 `limboy/gull` 二次定制的原生 macOS 电子书阅读器（Swift 6 + AppKit + SwiftUI，macOS 26+ arm64），作为自用主力电子书客户端并替代已停用的自研 Reading App。
+基于上游 `limboy/gull` 二次定制的原生 macOS 电子书阅读器（Swift 6 + AppKit + SwiftUI，macOS 14+ arm64），作为自用主力电子书客户端并替代已停用的自研 Reading App。
 
 - 桌面原生阅读：本地书库扫描、EPUB/PDF 解析与高亮批注、全文搜索索引与摘要截取。
 - 内置手机网页阅读服务（`:8789`）：一键开关的 `NWListener` HTTP 服务器（`Gull/App/WebServer.swift`），提供仿原生无限滚动移动端阅读页（`Gull/Resources/Web/mobile.{html,css,js}`）、gzip 压缩与缓存，支持双机经 Tailscale Serve `:8446` 供手机访问。

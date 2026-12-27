@@ -10,7 +10,8 @@ final class PDFReaderController: NSObject {
     private var zoom: PDFZoom = ReaderSettings.shared.pdfZoom
     private var annotations: [String: [(page: PDFPage, annotation: PDFAnnotation)]] = [:]
     private var tocUnits: [(index: Int, unit: Double)] = []
-    private var observers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var scrollObserver: NSObjectProtocol?
     private var restoring = false
 
     private static let pdfUnitMarker = "pdf-unit"
@@ -21,8 +22,6 @@ final class PDFReaderController: NSObject {
         pdfView.displayMode = .singlePageContinuous
         pdfView.displaysPageBreaks = true
         pdfView.autoScales = true
-        pdfView.onHighlightMenu = { [weak self] in self?.highlightSelection() }
-        pdfView.onRemoveHighlightMenu = { [weak self] id in self?.model?.removeHighlight(id) }
         pdfView.onSearchMenu = { [weak self] text in self?.model?.searchInBook(text) }
 
         let center = NotificationCenter.default
@@ -41,7 +40,7 @@ final class PDFReaderController: NSObject {
         pdfView.postsFrameChangedNotifications = true
     }
 
-    isolated deinit {
+    deinit {
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
         observers.forEach(NotificationCenter.default.removeObserver)
     }
@@ -54,7 +53,6 @@ final class PDFReaderController: NSObject {
         observeScrolling()
         applyScrollView()
         tocUnits = (model?.toc ?? []).compactMap { item in unit(forHref: item.href).map { (item.id, $0) } }
-        applyHighlights()
         applyZoom(preservingPosition: false)
         restoring = true
         DispatchQueue.main.async { [weak self] in
@@ -109,8 +107,6 @@ final class PDFReaderController: NSObject {
         }
         if pdfView.autoScales { pdfView.autoScales = true }
     }
-
-    private var scrollObserver: NSObjectProtocol?
 
     private func observeScrolling() {
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
@@ -177,6 +173,20 @@ final class PDFReaderController: NSObject {
         return Double(document.index(for: page)) + fraction
     }
 
+    func turnPage(_ delta: Int) {
+        if delta > 0 {
+            if pdfView.canGoToNextPage { pdfView.goToNextPage(nil) }
+        } else if delta < 0 {
+            if pdfView.canGoToPreviousPage { pdfView.goToPreviousPage(nil) }
+        }
+    }
+
+    var currentPageSummary: String? {
+        guard let document = pdfView.document, document.pageCount > 0 else { return nil }
+        let idx = pdfView.currentPage.map { document.index(for: $0) + 1 } ?? 1
+        return "第 \(idx) / \(document.pageCount) 页"
+    }
+
     func scrollTo(unit: Double) {
         guard let document = pdfView.document, document.pageCount > 0 else { return }
         let clamped = max(0, min(Double(document.pageCount) - 0.0001, unit))
@@ -200,7 +210,7 @@ final class PDFReaderController: NSObject {
         } else {
             // Without bookmarks, sample pages so a long document doesn't draw hundreds of segments.
             let step = max(1, document.pageCount / 60)
-            map.segments = stride(from: 0, to: document.pageCount, by: step).map { .init(top: Double($0), title: "Page \($0 + 1)") }
+            map.segments = stride(from: 0, to: document.pageCount, by: step).map { .init(top: Double($0), title: "第 \($0 + 1) 页") }
         }
 
         var active: Int?
@@ -378,54 +388,21 @@ private final class InvisibleScroller: NSScroller {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// A `PDFView` whose context menu offers "Highlight" and "Search in Book" for a
-/// selection and "Remove Highlight" over an existing Gull highlight.
+/// 桌面端 PDF 右键菜单：精简移除高亮项，仅保留「在书中搜索」。
 final class ReaderPDFView: PDFView {
-    var onHighlightMenu: (() -> Void)?
-    var onRemoveHighlightMenu: ((String) -> Void)?
     var onSearchMenu: ((String) -> Void)?
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event) ?? NSMenu()
-        var index = 0
-        let highlightId = highlightId(at: event)
-        if let id = highlightId {
-            let item = NSMenuItem(title: "Remove Highlight", action: #selector(removeHighlightFromMenu), keyEquivalent: "")
-            item.target = self
-            item.image = NSImage(systemSymbolName: "eraser", accessibilityDescription: nil)
-            item.representedObject = id
-            menu.insertItem(item, at: index)
-            index += 1
-        }
         if let selection = currentSelection, !(selection.string ?? "").isEmpty {
-            if highlightId == nil {
-                let item = NSMenuItem(title: "Highlight", action: #selector(highlightFromMenu), keyEquivalent: "")
-                item.target = self
-                item.image = NSImage(systemSymbolName: "highlighter", accessibilityDescription: nil)
-                menu.insertItem(item, at: index)
-                index += 1
-            }
-            let search = NSMenuItem(title: "Search in Book", action: #selector(searchFromMenu), keyEquivalent: "")
+            let search = NSMenuItem(title: "在书中搜索", action: #selector(searchFromMenu), keyEquivalent: "")
             search.target = self
             search.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
-            menu.insertItem(search, at: index)
-            index += 1
+            menu.insertItem(search, at: 0)
+            if menu.items.count > 1 { menu.insertItem(.separator(), at: 1) }
         }
-        if index > 0, menu.items.count > index { menu.insertItem(.separator(), at: index) }
         return menu
     }
 
-    private func highlightId(at event: NSEvent) -> String? {
-        let point = convert(event.locationInWindow, from: nil)
-        guard let page = page(for: point, nearest: false),
-              let name = page.annotation(at: convert(point, to: page))?.userName, name.hasPrefix("gull:")
-        else { return nil }
-        return String(name.dropFirst(5))
-    }
-
-    @objc private func highlightFromMenu() { onHighlightMenu?() }
     @objc private func searchFromMenu() { if let text = currentSelection?.string { onSearchMenu?(text) } }
-    @objc private func removeHighlightFromMenu(_ sender: NSMenuItem) {
-        if let id = sender.representedObject as? String { onRemoveHighlightMenu?(id) }
-    }
 }

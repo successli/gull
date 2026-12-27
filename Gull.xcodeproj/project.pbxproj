@@ -28,6 +28,8 @@
 		8A11E489EBC5B97346596A43 /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01B7299B9CF142A810C01867 /* LibraryStore.swift */; };
 		8AF7D8D124ABD9B664AA00D2 /* ReaderSchemeHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 812A4F7DD479B3930D4A27F0 /* ReaderSchemeHandler.swift */; };
 		8F3F9F997B2992C6138F40AD /* WindowViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D5BF7E6D615C47A85CB2652 /* WindowViews.swift */; };
+		E1A2B3C4D5E60718293A4B51 /* Compatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B3C4D5E60718293A4B51 /* Compatibility.swift */; };
+		E2A2B3C4D5E60718293A4B52 /* LibraryHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2A2B3C4D5E60718293A4B52 /* LibraryHomeView.swift */; };
 		8F4F02D7F83101CBEE3189AB /* BookContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEA913E2FE0737B1F7255810 /* BookContent.swift */; };
 		950655DC9BCCA78F8810DBAD /* SearchIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 713FFECBA9ECF228B5396A9A /* SearchIndex.swift */; };
 		A1B2C3D4E5F60718293A4B5C /* ZLibService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E5F60718293A4B5C6D /* ZLibService.swift */; };
@@ -63,6 +65,8 @@
 		2849EFCCC3B172A02375A23F /* CoverService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoverService.swift; sourceTree = "<group>"; };
 		30287ADF8538048A0A293F21 /* WebReaderController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebReaderController.swift; sourceTree = "<group>"; };
 		3D5BF7E6D615C47A85CB2652 /* WindowViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowViews.swift; sourceTree = "<group>"; };
+		F1A2B3C4D5E60718293A4B51 /* Compatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Compatibility.swift; sourceTree = "<group>"; };
+		F2A2B3C4D5E60718293A4B52 /* LibraryHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryHomeView.swift; sourceTree = "<group>"; };
 		4BCAEC64726D5A5881DB5E25 /* HTMLEntities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLEntities.swift; sourceTree = "<group>"; };
 		4C59272F1EC3D3432BAAD658 /* EPUBParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EPUBParser.swift; sourceTree = "<group>"; };
 		50E5C7A763E268B3F98A10AE /* GullTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GullTests.swift; sourceTree = "<group>"; };
@@ -177,6 +181,8 @@
 			isa = PBXGroup;
 			children = (
 				E0524713D9EA2F88D620B02F /* InspectorView.swift */,
+				F1A2B3C4D5E60718293A4B51 /* Compatibility.swift */,
+				F2A2B3C4D5E60718293A4B52 /* LibraryHomeView.swift */,
 				B52089771E95E004788F4EAF /* LibrarySidebar.swift */,
 				54C2E4A82F1EE4879D370E95 /* ReaderDetailView.swift */,
 				3D5BF7E6D615C47A85CB2652 /* WindowViews.swift */,
@@ -348,6 +354,8 @@
 				88AAC2B1CA1F86A066E8C4EB /* Storage.swift in Sources */,
 				3DE36E5F31180D84040D183A /* WebReaderController.swift in Sources */,
 				8F3F9F997B2992C6138F40AD /* WindowViews.swift in Sources */,
+				E1A2B3C4D5E60718293A4B51 /* Compatibility.swift in Sources */,
+				E2A2B3C4D5E60718293A4B52 /* LibraryHomeView.swift in Sources */,
 				96BD1E644B4B9323DBD72512 /* ZipArchive.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -387,7 +395,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = me.limboy.gull;
 				PRODUCT_NAME = Gull;
 				SDKROOT = macosx;
-				SPARKLE_AUTOMATIC_CHECKS = YES;
+				SPARKLE_AUTOMATIC_CHECKS = NO;
 				SPARKLE_FEED_URL = "https://github.com/limboy/gull/releases/latest/download/appcast.xml";
 			};
 			name = Release;
@@ -482,7 +490,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -566,7 +574,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

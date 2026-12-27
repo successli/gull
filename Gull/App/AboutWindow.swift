@@ -13,7 +13,7 @@ final class AboutWindowController: NSWindowController {
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered, defer: true
         )
-        window.title = "About Gull"
+        window.title = "关于 Folio"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
@@ -43,21 +43,21 @@ private struct AboutView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    section("License") { LicenseCard() }
-                    section("Credits") { CreditsCard() }
+                    section("开源协议") { LicenseCard() }
+                    section("致谢组件") { CreditsCard() }
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 20)
             }
             .scrollIndicators(.never)
-            .scrollEdgeEffectStyle(.soft, for: .top)
+            .adaptiveScrollEdgeSoftTop()
 
             Divider()
             footer
                 .padding(.vertical, 12)
         }
-        .frame(width: 400, height: 620)
-        .containerBackground(.thickMaterial, for: .window)
+        .frame(width: 400, height: 600)
+        .adaptiveWindowThickMaterial()
     }
 
     private var header: some View {
@@ -66,10 +66,10 @@ private struct AboutView: View {
                 .resizable()
                 .frame(width: 96, height: 96)
                 .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
-            Text("Gull")
+            Text("Folio")
                 .font(.system(size: 26, weight: .semibold, design: .rounded))
                 .padding(.top, 4)
-            Text("Version \(Self.version)")
+            Text("版本 \(Self.version)")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
@@ -168,7 +168,7 @@ private struct LinkButton: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
         }
-        .buttonStyle(.glass)
+        .adaptiveGlassButtonStyle()
     }
 }
 
@@ -239,7 +239,7 @@ private struct CreditRow: View {
         .contentShape(Rectangle())
         .onTapGesture { openURL(URL(string: component.url)!) }
         .onHover { isHovered = $0 }
-        .pointerStyle(.link)
+        .adaptiveLinkPointer()
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isLink)
         .help(component.url)

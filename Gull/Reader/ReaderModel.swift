@@ -32,21 +32,19 @@ struct FootnoteState: Equatable, Identifiable {
 }
 
 enum InspectorMode: String, CaseIterable, Identifiable {
-    case toc, highlights, search
+    case toc, search
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .toc: "Contents"
-        case .highlights: "Highlights"
-        case .search: "Search"
+        case .toc: "目录"
+        case .search: "书内搜索"
         }
     }
 
     var symbol: String {
         switch self {
         case .toc: "list.bullet"
-        case .highlights: "highlighter"
         case .search: "magnifyingglass"
         }
     }
@@ -75,7 +73,10 @@ final class ReaderModel {
     private(set) var scrollMap = ScrollMap()
     private(set) var highlightKey = ""
     private(set) var searchResults: [SearchIndex.Result] = []
+    private(set) var activeSearchIndex: Int?
     private(set) var isIndexing = false
+    private(set) var progressPercent: Int = 0
+    private(set) var pdfPageSummary: String?
 
     /// The toolbar popover showing contents, highlights, or search, if any.
     var openPanel: InspectorMode?
@@ -140,6 +141,9 @@ final class ReaderModel {
         scrollMap = ScrollMap()
         searchIndex = nil
         searchResults = []
+        activeSearchIndex = nil
+        progressPercent = 0
+        pdfPageSummary = nil
         footnote = nil
         highlightKey = ""
         pdf.unload()
@@ -196,10 +200,10 @@ final class ReaderModel {
             phase = .failed(error.localizedDescription); return
         }
         guard let document = PDFDocument(url: url) else {
-            phase = .failed("This PDF could not be opened."); return
+            phase = .failed("无法打开此 PDF 文件。"); return
         }
         if document.isLocked {
-            phase = .failed("This PDF is password protected."); return
+            phase = .failed("此 PDF 受密码保护，暂不支持打开。"); return
         }
         guard url.path == filePath else { return }
         let metadataTitle = (document.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)?
@@ -218,7 +222,7 @@ final class ReaderModel {
             guard let copy = PDFDocument(url: documentURL) else { return SearchIndex(chapters: [], toc: []) }
             let pages = (0..<pageCount).map { index in
                 (id: "page-\(index)", href: "page-\(index)", text: copy.page(at: index)?.string ?? "",
-                 title: Optional("Page \(index + 1)"))
+                 title: Optional("第 \(index + 1) 页"))
             }
             return SearchIndex(chapters: pages, toc: outline)
         }
@@ -275,6 +279,40 @@ final class ReaderModel {
         activeTocIndex = item.id
     }
 
+    func turnPage(_ delta: Int) {
+        switch phase {
+        case .reflowable: web.turnPage(delta)
+        case .pdf: pdf.turnPage(delta)
+        default: break
+        }
+    }
+
+    var hasPreviousChapter: Bool {
+        guard !toc.isEmpty else { return false }
+        let current = activeTocIndex ?? 0
+        return current > 0
+    }
+
+    var hasNextChapter: Bool {
+        guard !toc.isEmpty else { return false }
+        let current = activeTocIndex ?? -1
+        return current + 1 < toc.count
+    }
+
+    func goToPreviousChapter() {
+        guard !toc.isEmpty else { return }
+        let current = activeTocIndex ?? 0
+        let target = max(0, current - 1)
+        goToToc(toc[target])
+    }
+
+    func goToNextChapter() {
+        guard !toc.isEmpty else { return }
+        let current = activeTocIndex ?? -1
+        let target = min(toc.count - 1, current + 1)
+        goToToc(toc[target])
+    }
+
     func scrollTo(offset: Double) {
         switch phase {
         case .reflowable: web.scrollTo(offset: offset)
@@ -308,6 +346,7 @@ final class ReaderModel {
         scrollMap.viewportTop = top
         scrollMap.total = height
         scrollMap.viewportHeight = viewport
+        progressPercent = Int((min(1, max(0, position.progress)) * 100).rounded())
         updateActiveToc()
         if rendered, let filePath { PositionStore.shared.setPosition(position, for: filePath) }
     }
@@ -329,6 +368,9 @@ final class ReaderModel {
     func pdfScrolled(map: ScrollMap, activeToc: Int?) {
         if map != scrollMap { scrollMap = map }
         if activeToc != activeTocIndex { activeTocIndex = activeToc }
+        let maxTop = max(0.0001, map.total - map.viewportHeight)
+        progressPercent = Int((min(1, max(0, map.viewportTop / maxTop)) * 100).rounded())
+        pdfPageSummary = pdf.currentPageSummary
     }
 
     // MARK: Search
@@ -345,6 +387,7 @@ final class ReaderModel {
     private func runSearch() {
         let terms = SearchIndex.terms(for: searchQuery)
         searchResults = searchIndex?.matches(for: searchQuery) ?? []
+        activeSearchIndex = nil
         switch phase {
         case .reflowable: web.setSearchTerms(terms)
         case .pdf: pdf.setSearchTerms(terms)
@@ -353,22 +396,37 @@ final class ReaderModel {
     }
 
     var searchStatus: String? {
-        guard hasBook else { return "Open a book to search." }
+        guard hasBook else { return "打开一本书后即可搜索内容。" }
         let normalized = SearchIndex.normalize(searchQuery)
-        if normalized.isEmpty { return "Type to search in the current book." }
-        if normalized.count < SearchIndex.minQueryLength { return "Enter at least \(SearchIndex.minQueryLength) characters." }
-        if isIndexing { return "Indexing…" }
-        if searchResults.isEmpty { return "No matches for “\(normalized)”." }
+        if normalized.isEmpty { return "输入关键词搜索当前书籍内容。" }
+        if normalized.count < SearchIndex.minQueryLength { return "请至少输入 \(SearchIndex.minQueryLength) 个字符。" }
+        if isIndexing { return "正在建立索引…" }
+        if searchResults.isEmpty { return "未找到与“\(normalized)”相关的内容。" }
         return nil
     }
 
     func openSearchResult(_ result: SearchIndex.Result) {
+        if let idx = searchResults.firstIndex(where: { $0.id == result.id }) {
+            activeSearchIndex = idx
+        }
         switch phase {
         case .reflowable: web.jumpToSearchResult(result)
         case .pdf: pdf.jumpToSearchResult(result)
         default: return
         }
         if let index = toc.firstIndex(where: { $0.href == result.href }) { activeTocIndex = index }
+    }
+
+    func openNextSearchResult() {
+        guard !searchResults.isEmpty else { return }
+        let next = activeSearchIndex.map { ($0 + 1) % searchResults.count } ?? 0
+        openSearchResult(searchResults[next])
+    }
+
+    func openPreviousSearchResult() {
+        guard !searchResults.isEmpty else { return }
+        let prev = activeSearchIndex.map { ($0 - 1 + searchResults.count) % searchResults.count } ?? (searchResults.count - 1)
+        openSearchResult(searchResults[prev])
     }
 
     func focusSearch() {

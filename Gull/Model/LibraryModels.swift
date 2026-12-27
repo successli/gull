@@ -10,9 +10,19 @@ nonisolated struct LibraryBook: Codable, Hashable, Identifiable, Sendable {
     var createdAt: Double = 0
     /// 磁盘扫描时采集的文件字节数（可选，兼容旧版 library.json）。
     var fileSize: Int? = nil
+    /// 用户自定义的显示书名（不改原文件名，向后兼容旧版 library.json）。
+    var customTitle: String? = nil
 
     var id: String { filePath }
     var url: URL { URL(fileURLWithPath: filePath) }
+    var displayTitle: String {
+        let trimmed = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? title : trimmed
+    }
+    var categoryName: String? {
+        guard let folderPath, !folderPath.isEmpty else { return nil }
+        return (folderPath as NSString).lastPathComponent
+    }
 }
 
 /// A folder on disk the sidebar lists. The path is its identity.
@@ -27,7 +37,7 @@ nonisolated struct LibraryFolder: Codable, Hashable, Identifiable, Sendable {
 }
 
 nonisolated struct SortOptions: Codable, Hashable, Sendable {
-    enum Key: String, Codable, Sendable { case name, created }
+    enum Key: String, Codable, Sendable { case name, created, recent }
     enum Direction: String, Codable, Sendable { case asc, desc }
 
     var key: Key = .name
@@ -212,9 +222,14 @@ nonisolated enum LibraryRules {
         return sorted.filter(\.isFolder).map(\.entry) + sorted.filter { !$0.isFolder }.map(\.entry)
     }
 
-    /// Whether a book's file name contains the filter text; an empty filter matches all.
+    /// 支持按显示书名、原书名、文件名或所在分类文件夹名即时匹配；空筛选匹配全部。
     static func matches(_ book: LibraryBook, filter: String) -> Bool {
-        filter.isEmpty || (book.filePath as NSString).lastPathComponent.localizedStandardContains(filter)
+        guard !filter.isEmpty else { return true }
+        if book.displayTitle.localizedStandardContains(filter) { return true }
+        if book.title.localizedStandardContains(filter) { return true }
+        if (book.filePath as NSString).lastPathComponent.localizedStandardContains(filter) { return true }
+        if let cat = book.categoryName, cat.localizedStandardContains(filter) { return true }
+        return false
     }
 
     /// While filtering, folders holding no match are dropped and the rest are

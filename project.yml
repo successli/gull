@@ -2,7 +2,7 @@ name: Gull
 options:
   bundleIdPrefix: me.limboy
   deploymentTarget:
-    macOS: "26.0"
+    macOS: "14.0"
   createIntermediateGroups: true
 packages:
   Sparkle:
@@ -11,7 +11,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
     ARCHS: arm64
     SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
     SWIFT_APPROACHABLE_CONCURRENCY: YES
@@ -57,7 +57,7 @@ targets:
         Debug:
           SPARKLE_AUTOMATIC_CHECKS: NO
         Release:
-          SPARKLE_AUTOMATIC_CHECKS: YES
+          SPARKLE_AUTOMATIC_CHECKS: NO
     dependencies:
       - package: Sparkle
   GullTests:

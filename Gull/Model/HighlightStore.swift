@@ -108,14 +108,15 @@ nonisolated struct ReadingPosition: Codable, Hashable, Sendable {
 }
 
 /// Reading positions for every book, library or standalone.
+@Observable
 final class PositionStore {
     static let shared = PositionStore()
 
     private var positions: [String: ReadingPosition]
-    /// 每次进度更新单调递增，供 WebServer `/api/library` 缓存自动失效。
+    /// 每次进度更新单调递增，供 WebServer `/api/library` 与桌面书架自动刷新。
     private(set) var revision: UInt64 = 0
-    private let persists: Bool
-    private lazy var saver = DebouncedSaver(delay: .seconds(1)) { [weak self] in
+    @ObservationIgnored private let persists: Bool
+    @ObservationIgnored private lazy var saver = DebouncedSaver(delay: .seconds(1)) { [weak self] in
         guard let self, persists else { return }
         Storage.save(positions, to: "positions.json")
     }
@@ -131,7 +132,15 @@ final class PositionStore {
         self.positions = ephemeralPositions
     }
 
-    func position(for path: String) -> ReadingPosition? { positions[path] }
+    func position(for path: String) -> ReadingPosition? {
+        _ = revision
+        return positions[path]
+    }
+
+    func lastReadAt(for path: String) -> Double {
+        _ = revision
+        return positions[path]?.lastReadAt ?? 0
+    }
 
     func setPosition(_ position: ReadingPosition, for path: String) {
         guard position.progress.isFinite else { return }

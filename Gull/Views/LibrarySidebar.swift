@@ -1,80 +1,118 @@
 import AppKit
 import SwiftUI
 
-/// The library: pinned books, then each folder added from disk as a
-/// collapsible tree mirroring the directories, then any loose rows.
+/// 左侧书库栏：顶部直达「我的书架」、最近阅读、已收藏、分类文件夹与底部全鼠标导入／排序／筛选工具条。
 struct LibrarySidebar: View {
+    var windowState: WindowState? = nil
     @Bindable private var library = LibraryStore.shared
+    @Bindable private var positions = PositionStore.shared
     @State private var filter = ""
     @State private var refocusAfterPin = false
     @FocusState private var listFocused: Bool
 
     var body: some View {
+        let _ = positions.revision
         let sections = library.sections(filter: filter)
-        List(selection: $library.activePath) {
-            if !sections.pinned.isEmpty {
-                Section("Pinned") {
-                    ForEach(sections.pinned) { BookRow(book: $0) }
+        let recents = filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? library.recentBooks(limit: 4)
+            : []
+
+        VStack(spacing: 0) {
+            // 顶部显眼「我的书架」入口，点一下随时回封面书架首页
+            if let windowState {
+                Button {
+                    windowState.showingHome = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "square.grid.2x2")
+                            .foregroundStyle(windowState.showingHome ? Color.accentColor : .secondary)
+                        Text("我的书架")
+                            .font(.callout.weight(windowState.showingHome ? .semibold : .medium))
+                        Spacer()
+                        Text("\(library.books.count)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(windowState.showingHome ? Color.accentColor.opacity(0.14) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+            }
+
+            List(selection: $library.activePath) {
+                if !recents.isEmpty {
+                    Section("最近阅读") {
+                        ForEach(recents) { book in
+                            BookRow(book: book, onSelect: { windowState?.showingHome = false })
+                        }
+                    }
+                }
+                if !sections.pinned.isEmpty {
+                    Section("已收藏") {
+                        ForEach(sections.pinned) { book in
+                            BookRow(book: book, onSelect: { windowState?.showingHome = false })
+                        }
+                    }
+                }
+                if !sections.folders.isEmpty || !sections.unfiled.isEmpty {
+                    Section("我的书库") {
+                        ForEach(sections.folders) { SubfolderRow(section: $0, onSelect: { windowState?.showingHome = false }) }
+                        ForEach(sections.unfiled) { book in
+                            BookRow(book: book, onSelect: { windowState?.showingHome = false })
+                        }
+                    }
                 }
             }
-            // Folders are plain disclosure rows rather than sections, so their
-            // titles read like rows and they stack without section spacing.
-            // They share one section with loose books so rows never spill into
-            // the Pinned section.
-            if !sections.folders.isEmpty || !sections.unfiled.isEmpty {
-                Section("Books") {
-                    ForEach(sections.folders) { SubfolderRow(section: $0) }
-                    ForEach(sections.unfiled) { BookRow(book: $0) }
+            .listStyle(.sidebar)
+            .id(sections.pinned.isEmpty)
+            .focused($listFocused)
+            .onChange(of: sections.pinned.isEmpty) {
+                guard refocusAfterPin else { return }
+                refocusAfterPin = false
+                Task { listFocused = true }
+            }
+            .environment(\.togglePin) { path in
+                refocusAfterPin = true
+                library.togglePin(path)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { SidebarBottomBar(filter: $filter) }
+            .overlay {
+                if library.folders.isEmpty, library.books.isEmpty {
+                    ContentUnavailableView {
+                        Label("书库暂无书籍", systemImage: "books.vertical")
+                    } description: {
+                        Text("点击下方按钮导入电子书，或直接把书拖进来。")
+                    } actions: {
+                        Button("导入电子书…") { library.importBooksFromPanel(window: NSApp.keyWindow) }
+                            .buttonStyle(.borderedProminent)
+                    }
                 }
             }
-        }
-        .listStyle(.sidebar)
-        // The backing outline view mixes up rows when a whole section comes or
-        // goes (unpinning the last book drew a book over its folder row), so
-        // rebuild the list whenever the Pinned section appears or disappears.
-        .id(sections.pinned.isEmpty)
-        // The rebuilt list starts without focus, which greys out the selection;
-        // hand focus back when a pin toggle (always made from the list) caused it.
-        .focused($listFocused)
-        .onChange(of: sections.pinned.isEmpty) {
-            guard refocusAfterPin else { return }
-            refocusAfterPin = false
-            Task { listFocused = true }
-        }
-        .environment(\.togglePin) { path in
-            refocusAfterPin = true
-            library.togglePin(path)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) { SidebarBottomBar(filter: $filter) }
-        .overlay {
-            if library.folders.isEmpty, library.books.isEmpty {
-                ContentUnavailableView {
-                    Label("No Book Folders", systemImage: "books.vertical")
-                } description: {
-                    Text("Add a folder of EPUB, Kindle, or PDF books, or drag one here from Finder.")
-                } actions: {
-                    Button("Add Book Folder…") { library.addFolderFromPanel(window: NSApp.keyWindow) }
-                }
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !urls.isEmpty else { return false }
+                Task { await library.importDroppedURLs(urls) }
+                return true
             }
-        }
-        .dropDestination(for: URL.self) { urls, _ in
-            let folders = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-            guard !folders.isEmpty else { return false }
-            Task { await library.addFolders(folders) }
-            return true
         }
     }
 }
 
-/// Folder contents: books and subfolders interleaved in the chosen order.
-/// Books are inset so they sit under the folder rather than flush with it.
 private struct FolderItems: View {
     let items: [SidebarEntry]
+    var onSelect: () -> Void = {}
     private let inset: CGFloat = 4
 
     var body: some View {
         if items.isEmpty {
-            Text("No books in this folder")
+            Text("此分类暂无书籍")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .selectionDisabled()
@@ -83,10 +121,10 @@ private struct FolderItems: View {
         ForEach(items) { entry in
             switch entry {
             case .book(let book):
-                BookRow(book: book)
+                BookRow(book: book, onSelect: onSelect)
                     .padding(.leading, inset)
             case .folder(let section):
-                SubfolderRow(section: section)
+                SubfolderRow(section: section, onSelect: onSelect)
             }
         }
     }
@@ -94,6 +132,7 @@ private struct FolderItems: View {
 
 private struct SubfolderRow: View {
     let section: SidebarFolderSection
+    var onSelect: () -> Void = {}
     @Bindable private var library = LibraryStore.shared
 
     var body: some View {
@@ -101,13 +140,11 @@ private struct SubfolderRow: View {
             get: { !section.collapsed },
             set: { library.setCollapsed(section.path, !$0) }
         )) {
-            // Recursion through a type-erased view keeps the opaque types finite.
-            AnyView(FolderItems(items: section.items))
+            AnyView(FolderItems(items: section.items, onSelect: onSelect))
         } label: {
             FolderLabel(section: section)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-                // Simultaneous, so a single click still selects the row at once.
                 .simultaneousGesture(TapGesture(count: 2).onEnded {
                     withAnimation { library.setCollapsed(section.path, !section.collapsed) }
                 })
@@ -123,78 +160,115 @@ private struct FolderLabel: View {
         Label {
             Text(section.title)
         } icon: {
-            // SF Symbols has no open folder; `folder.open` is a custom symbol
-            // drawn to match `folder`. Both stay laid out, so the icon keeps
-            // one size as the folder opens and closes.
             ZStack {
                 Image(systemName: "folder").opacity(section.collapsed ? 1 : 0)
                 Image("folder.open").opacity(section.collapsed ? 0 : 1)
             }
         }
-            .lineLimit(1)
-            .contextMenu {
-                Button("Show in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: section.path)])
-                }
-                Divider()
-                Button("Expand All") { library.setTreeCollapsed(section.path, false) }
-                Button("Collapse All") { library.setTreeCollapsed(section.path, true) }
-                if section.depth == 0 {
-                    Divider()
-                    Button("Remove from Sidebar") { library.removeFolder(section.path) }
-                }
+        .lineLimit(1)
+        .contextMenu {
+            Button("导入书籍到此分类…") {
+                library.importBooksFromPanel(window: NSApp.keyWindow, destinationFolder: section.path)
             }
+            Button("在访达中显示") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: section.path)])
+            }
+            Divider()
+            Button("全部展开") { library.setTreeCollapsed(section.path, false) }
+            Button("全部收起") { library.setTreeCollapsed(section.path, true) }
+            if section.depth == 0 {
+                Divider()
+                Button("从书库栏移除") { library.removeFolder(section.path) }
+            }
+        }
     }
 }
 
+private struct TogglePinKey: EnvironmentKey {
+    static let defaultValue: (String) -> Void = { LibraryStore.shared.togglePin($0) }
+}
+
 private extension EnvironmentValues {
-    @Entry var togglePin: (String) -> Void = { LibraryStore.shared.togglePin($0) }
+    var togglePin: (String) -> Void {
+        get { self[TogglePinKey.self] }
+        set { self[TogglePinKey.self] = newValue }
+    }
 }
 
 struct BookRow: View {
     let book: LibraryBook
+    var onSelect: () -> Void = {}
     private var library: LibraryStore { .shared }
+    @Bindable private var positions = PositionStore.shared
     @Environment(\.togglePin) private var togglePin
+    @State private var hovered = false
+
+    private var progressPercent: Int {
+        let p = positions.position(for: book.filePath)?.progress ?? 0
+        return Int((min(1, max(0, p)) * 100).rounded())
+    }
 
     var body: some View {
         HStack(spacing: 8) {
             CoverThumbnail(path: book.filePath)
-            Text(book.title)
+            Text(book.displayTitle)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            Spacer(minLength: 0)
-            if book.finished {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10, weight: .semibold))
+            Spacer(minLength: 4)
+            if hovered {
+                Menu {
+                    rowMenuItems
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("书籍操作")
+            } else if book.finished {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.green.opacity(0.85))
+                    .accessibilityLabel("已读完")
+            } else if progressPercent > 0 {
+                Text("\(progressPercent)%")
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("Finished")
             }
         }
         .tag(book.filePath)
-        .contextMenu {
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([book.url]) }
-            Button("Open in New Window") { AppDelegate.shared.openBook(book.url) }
-            ShareLink(item: book.url) {
-                Label("Share…", systemImage: "square.and.arrow.up")
-            }
-            let apps = BookAppLauncher.availableApps(for: book.url)
-            if !apps.isEmpty {
-                Menu("Open With") {
-                    ForEach(apps, id: \.appURL) { app in
-                        Button(app.name) {
-                            BookAppLauncher.open(book.url, with: app.appURL)
-                        }
+        .onHover { hovered = $0 }
+        .simultaneousGesture(TapGesture().onEnded { onSelect() })
+        .contextMenu { rowMenuItems }
+    }
+
+    @ViewBuilder
+    private var rowMenuItems: some View {
+        Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([book.url]) }
+        Button("在新窗口打开") { AppDelegate.shared.openBook(book.url) }
+        ShareLink(item: book.url) {
+            Label("分享…", systemImage: "square.and.arrow.up")
+        }
+        let apps = BookAppLauncher.availableApps(for: book.url)
+        if !apps.isEmpty {
+            Menu("打开方式") {
+                ForEach(apps, id: \.appURL) { app in
+                    Button(app.name) {
+                        BookAppLauncher.open(book.url, with: app.appURL)
                     }
                 }
             }
-            Divider()
-            Toggle("Pin", isOn: Binding(get: { book.pinned }, set: { _ in togglePin(book.filePath) }))
-            Toggle("Mark as Finished", isOn: Binding(get: { book.finished }, set: { _ in library.toggleFinished(book.filePath) }))
         }
+        Divider()
+        Toggle("收藏置顶", isOn: Binding(get: { book.pinned }, set: { _ in togglePin(book.filePath) }))
+        Toggle("标为已读完", isOn: Binding(get: { book.finished }, set: { _ in library.toggleFinished(book.filePath) }))
     }
 }
 
-/// Real cover art, loaded lazily as rows scroll into view.
+/// 侧边栏精致缩略封面。
 struct CoverThumbnail: View {
     let path: String
     @State private var image: NSImage?
@@ -205,47 +279,57 @@ struct CoverThumbnail: View {
                 Image(nsImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
-                    .frame(width: 15, height: 21)
-                    .clipShape(RoundedRectangle(cornerRadius: 2))
-                    .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                    .frame(width: 16, height: 22)
+                    .clipShape(RoundedRectangle(cornerRadius: 2.5))
+                    .overlay(RoundedRectangle(cornerRadius: 2.5).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
             } else {
                 Image(systemName: path.lowercased().hasSuffix(".pdf") ? "doc.richtext" : "book.closed")
                     .foregroundStyle(.secondary)
-                    .frame(width: 15, height: 21)
+                    .frame(width: 16, height: 22)
             }
         }
         .task(id: path) { image = await CoverService.shared.cover(for: path) }
     }
 }
 
-/// The bar pinned to the bottom of the sidebar: add a folder, the sort
-/// menu, and a filter field matching book file names. Living in the sidebar,
-/// it collapses along with it.
+/// 侧边栏底部工具条：全鼠标导入菜单、排序与即时找书框。
 private struct SidebarBottomBar: View {
     @Binding var filter: String
     private var library: LibraryStore { .shared }
-    /// Shared by the round buttons and the filter capsule so they line up.
     static let controlHeight: CGFloat = 32
 
     var body: some View {
         HStack(spacing: 8) {
-            Button {
-                library.addFolderFromPanel(window: NSApp.keyWindow)
+            Menu {
+                Button {
+                    library.importBooksFromPanel(window: NSApp.keyWindow)
+                } label: {
+                    Label("导入电子书…", systemImage: "doc.badge.plus")
+                }
+                Button {
+                    library.addFolderFromPanel(window: NSApp.keyWindow)
+                } label: {
+                    Label("添加书籍文件夹…", systemImage: "folder.badge.plus")
+                }
             } label: {
-                Image(systemName: "folder.badge.plus")
+                Image(systemName: "plus")
                     .frame(width: Self.controlHeight, height: Self.controlHeight)
                     .contentShape(.circle)
             }
+            .menuStyle(.button)
             .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .circle)
-            .help("Add Book Folder")
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .adaptiveGlassCircle(interactive: true)
+            .help("导入书籍或添加文件夹")
 
             SortMenu()
 
             HStack(spacing: 4) {
-                Image(systemName: "line.3.horizontal.decrease")
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("Filter", text: $filter)
+                TextField("找书…", text: $filter)
                     .textFieldStyle(.plain)
                 if !filter.isEmpty {
                     Button {
@@ -255,12 +339,12 @@ private struct SidebarBottomBar: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.borderless)
-                    .help("Clear Filter")
+                    .help("清空筛选")
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .frame(height: Self.controlHeight)
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .adaptiveGlassCapsule(interactive: true)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -272,18 +356,18 @@ private struct SortMenu: View {
 
     var body: some View {
         Menu {
-            Picker("Sort By", selection: $library.sort.key) {
-                Text("Name").tag(SortOptions.Key.name)
-                Text("Date Created").tag(SortOptions.Key.created)
+            Picker("排序方式", selection: $library.sort.key) {
+                Text("按书名").tag(SortOptions.Key.name)
+                Text("按添加时间").tag(SortOptions.Key.created)
             }
             .pickerStyle(.inline)
-            Picker("Order", selection: $library.sort.direction) {
-                Text("Ascending").tag(SortOptions.Direction.asc)
-                Text("Descending").tag(SortOptions.Direction.desc)
+            Picker("顺序", selection: $library.sort.direction) {
+                Text("升序").tag(SortOptions.Direction.asc)
+                Text("降序").tag(SortOptions.Direction.desc)
             }
             .pickerStyle(.inline)
             Divider()
-            Toggle("Folders First", isOn: $library.sort.foldersFirst)
+            Toggle("文件夹优先", isOn: $library.sort.foldersFirst)
         } label: {
             Image(systemName: "arrow.up.arrow.down")
                 .frame(width: SidebarBottomBar.controlHeight, height: SidebarBottomBar.controlHeight)
@@ -293,8 +377,8 @@ private struct SortMenu: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .glassEffect(.regular.interactive(), in: .circle)
-        .help("Sort Books")
+        .adaptiveGlassCircle(interactive: true)
+        .help("排序方式")
     }
 }
 
@@ -310,7 +394,6 @@ enum BookAppLauncher {
         var seen = Set<URL>([selfURL])
         var result: [TargetApp] = []
 
-        // 优先检查微信读书与微信是否安装
         let preferredPaths = [
             "/Applications/WeRead.app",
             "/Applications/微信读书.app",
@@ -325,7 +408,6 @@ enum BookAppLauncher {
             }
         }
 
-        // 补充系统登记的可打开该电子书格式的应用（如 Apple Books、Kindle、Preview 等）
         for rawURL in NSWorkspace.shared.urlsForApplications(toOpen: bookURL) {
             let appURL = rawURL.standardizedFileURL
             if seen.insert(appURL).inserted {

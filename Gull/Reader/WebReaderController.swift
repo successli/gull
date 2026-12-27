@@ -10,6 +10,7 @@ final class WebReaderController: NSObject, WKNavigationDelegate, WKScriptMessage
     private var pendingLoad: [String: Any]?
     private var appliedStyle: ReadingStyle?
     private var appliedHideScrollbar: Bool?
+    private var pendingTopInset: CGFloat = 0
 
     private static let schemeHandler = ReaderSchemeHandler()
     private static let readerURL = URL(string: "\(ResourceURL.origin)/reader.html")!
@@ -34,8 +35,6 @@ final class WebReaderController: NSObject, WKNavigationDelegate, WKScriptMessage
         webView.setValue(false, forKey: "drawsBackground")
         webView.underPageBackgroundColor = .clear
         webView.unregisterDraggedTypes()
-        webView.onHighlight = { [weak self] in self?.model?.highlightSelection() }
-        webView.onRemoveHighlight = { [weak self] id in self?.model?.removeHighlight(id) }
         webView.onSearch = { [weak self] text in self?.model?.searchInBook(text) }
         webView.onLookUp = { [weak self] point in self?.lookUp(at: point) }
         #if DEBUG
@@ -65,7 +64,7 @@ final class WebReaderController: NSObject, WKNavigationDelegate, WKScriptMessage
         let config: [String: Any] = [
             "contentURL": ResourceURL.content(token: token),
             "position": positionValue,
-            "highlights": highlights.map(Self.dictionary),
+            "highlights": [] as [[String: Any]],
             "style": Self.dictionary(style),
             "hideScrollbar": settings.chapterScrollbar,
             "searchTerms": searchTerms,
@@ -90,14 +89,19 @@ final class WebReaderController: NSObject, WKNavigationDelegate, WKScriptMessage
         }
     }
 
-    /// How much of the web view's top the toolbar covers. The chapter scrollbar needs no
-    /// inset: it fits in the page's side padding (and WebKit would draw an opaque panel
-    /// over an obscured trailing edge).
+    /// 兼容 macOS 26.0+ 原生 obscuredContentInsets 与 macOS 14/15 CSS 顶距留白。
     func setTopInset(_ top: CGFloat) {
-        guard webView.obscuredContentInsets.top != top else { return }
-        webView.obscuredContentInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
+        if #available(macOS 26.0, *) {
+            guard webView.obscuredContentInsets.top != top else { return }
+            webView.obscuredContentInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
+        } else {
+            guard pendingTopInset != top else { return }
+            pendingTopInset = top
+            if pageReady { call("Gull.setTopInset(top)", ["top": top]) }
+        }
     }
 
+    func turnPage(_ delta: Int) { call("Gull.turnPage(delta)", ["delta": delta]) }
     func scrollToHref(_ href: String) { call("Gull.scrollToHref(href, null)", ["href": href]) }
     func scrollTo(offset: Double) { call("Gull.scrollToOffset(top)", ["top": offset]) }
     func setSearchTerms(_ terms: [String]) { call("Gull.setSearchTerms(terms)", ["terms": terms]) }
@@ -137,10 +141,28 @@ final class WebReaderController: NSObject, WKNavigationDelegate, WKScriptMessage
     }
 
     private static func dictionary(_ style: ReadingStyle) -> [String: Any] {
-        ["fontFamily": style.font.cssFamily, "fontSize": style.fontSize, "lineHeight": style.lineHeight,
-         "paraSpacing": style.paraSpacing, "fullWidth": style.fullWidth, "paginated": style.paginated,
-         "theme": ["dark": style.theme.isDark, "background": style.theme.background, "text": style.theme.text, "secondary": style.theme.secondary,
-                   "accent": style.theme.accent, "border": style.theme.border]]
+        var dict: [String: Any] = [
+            "fontFamily": style.font.cssFamily,
+            "fontSize": style.fontSize,
+            "lineHeight": style.lineHeight,
+            "paraSpacing": style.paraSpacing,
+            "fullWidth": style.readingWidth == .full,
+            "firstLineIndent": style.firstLineIndent,
+            "textJustify": style.textJustify,
+            "paginated": style.paginated,
+            "theme": [
+                "dark": style.theme.isDark,
+                "background": style.theme.background,
+                "text": style.theme.text,
+                "secondary": style.theme.secondary,
+                "accent": style.theme.accent,
+                "border": style.theme.border,
+            ],
+        ]
+        if let maxWidthPx = style.readingWidth.maxWidthPx {
+            dict["maxWidthPx"] = maxWidthPx
+        }
+        return dict
     }
 
     private static func dictionary(_ highlight: Highlight) -> [String: Any] {
@@ -180,6 +202,9 @@ final class WebReaderController: NSObject, WKNavigationDelegate, WKScriptMessage
         switch type {
         case "ready":
             pageReady = true
+            if pendingTopInset > 0 {
+                call("Gull.setTopInset(top)", ["top": pendingTopInset])
+            }
             if let pendingLoad {
                 self.pendingLoad = nil
                 call("Gull.load(config)", ["config": pendingLoad])
@@ -264,15 +289,11 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// Adds "Highlight", "Search in Book" and "Remove Highlight" to the context
-/// menu and drops items that make no sense in a reader (Reload, Back, Forward).
+/// 桌面端右键菜单：精简移除高亮与浏览器杂项，仅保留书内搜索、查词与复制。
 final class ReaderWebView: WKWebView {
-    var onHighlight: (() -> Void)?
-    var onRemoveHighlight: ((String) -> Void)?
     var onSearch: ((String) -> Void)?
     var onLookUp: ((NSPoint) -> Void)?
-    /// The highlight under the last right-click and the selected text, reported by
-    /// the page just before the menu opens.
+    /// 右键时页面上报的选中文本。
     var contextHighlightId: String?
     var contextText = ""
 
@@ -284,13 +305,8 @@ final class ReaderWebView: WKWebView {
         for item in menu.items where unwanted.contains(item.identifier?.rawValue ?? "") { menu.removeItem(item) }
         let hasSelection = menu.items.contains { $0.identifier?.rawValue == "WKMenuItemIdentifierCopy" }
         var items: [NSMenuItem] = []
-        if contextHighlightId != nil {
-            items.append(menuItem("Remove Highlight", "eraser", #selector(removeHighlightFromMenu)))
-        } else if hasSelection {
-            items.append(menuItem("Highlight", "highlighter", #selector(highlightFromMenu)))
-        }
         if hasSelection, !contextText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            items.append(menuItem("Search in Book", "magnifyingglass", #selector(searchFromMenu)))
+            items.append(menuItem("在书中搜索", "magnifyingglass", #selector(searchFromMenu)))
         }
         if !items.isEmpty { menu.insertItem(.separator(), at: 0) }
         for (index, item) in items.enumerated() { menu.insertItem(item, at: index) }
@@ -298,8 +314,6 @@ final class ReaderWebView: WKWebView {
         while menu.items.last?.isSeparatorItem == true { menu.removeItem(at: menu.items.count - 1) }
     }
 
-    @objc private func highlightFromMenu() { onHighlight?() }
-    @objc private func removeHighlightFromMenu() { if let id = contextHighlightId { onRemoveHighlight?(id) } }
     @objc private func searchFromMenu() { onSearch?(contextText) }
 
     /// The system Look Up gesture (three-finger tap). WebKit doesn't act on it in an
