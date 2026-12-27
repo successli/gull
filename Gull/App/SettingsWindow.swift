@@ -58,13 +58,16 @@ private struct SettingsView: View {
 
                 Divider()
 
-                DisclosureGroup("高级选项（网页阅读服务与扩展）", isExpanded: $showAdvanced) {
+                section("在线找书（Z-Library）") {
+                    zlibSection
+                }
+
+                Divider()
+
+                DisclosureGroup("高级选项（网页阅读服务）", isExpanded: $showAdvanced) {
                     VStack(alignment: .leading, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Toggle("在顶部工具栏显示「网页阅读服务」入口", isOn: $settings.showWebServerInToolbar)
-                            Toggle("在顶部工具栏显示「Z-Library 找书」入口", isOn: $settings.showZLibInToolbar)
-                        }
-                        .padding(.top, 8)
+                        Toggle("在顶部工具栏显示「网页阅读服务」入口", isOn: $settings.showWebServerInToolbar)
+                            .padding(.top, 8)
 
                         Divider()
 
@@ -109,17 +112,14 @@ private struct SettingsView: View {
                                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                             }
                         }
-
-                        Divider()
-                        section("Z-Library CLI") { zlibSection }
                     }
                 }
                 .font(.subheadline.weight(.medium))
             }
             .padding(24)
         }
-        .frame(width: 520)
-        .frame(minHeight: 330, maxHeight: showAdvanced ? 640 : 380)
+        .frame(width: 540)
+        .frame(minHeight: 460, maxHeight: showAdvanced ? 720 : 600)
     }
 
     // MARK: Z-Library
@@ -127,18 +127,59 @@ private struct SettingsView: View {
     private var zlibSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("CLI 路径")
+                Button {
+                    AppDelegate.shared.showZLibSearch(nil)
+                } label: {
+                    Label("打开在线找书与配置向导", systemImage: "icloud.and.arrow.down")
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button {
+                    if let res = ZLibConfigPanelHelper.exportBundle(includeProxy: false) {
+                        zlibCheckResult = (res.ok, res.message)
+                    }
+                } label: {
+                    Label("导出配置包…", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    if let res = ZLibConfigPanelHelper.importBundle() {
+                        zlibCheckResult = (res.ok, res.message)
+                        if res.ok { Task { await checkZLib() } }
+                    }
+                } label: {
+                    Label("导入配置包…", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Toggle("在顶部工具栏显示「找书」入口", isOn: $settings.showZLibInToolbar)
+
+            HStack(spacing: 8) {
+                Text("引擎状态")
                     .foregroundStyle(.secondary)
                     .frame(width: 70, alignment: .leading)
-                TextField("留空自动探测（如 ~/.local/bin/zlib）", text: $zlib.cliPath)
-                    .textFieldStyle(.roundedBorder)
-                Button(isCheckingZLib ? "检测中…" : "检测") { Task { await checkZLib() } }
+                Text(zlib.isUsingBundledCLI ? "Folio 内置 zlib（已就绪）" : (zlib.resolvedCLIPath() ?? "未检测到"))
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button(isCheckingZLib ? "检测中…" : "检测连接") { Task { await checkZLib() } }
                     .disabled(isCheckingZLib)
             }
             if let result = zlibCheckResult {
                 Text(result.text)
                     .font(.caption)
                     .foregroundStyle(result.ok ? Color.green : Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Text("自定义路径")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 70, alignment: .leading)
+                TextField("留空优先使用内置引擎或 ~/.local/bin/zlib", text: $zlib.cliPath)
+                    .textFieldStyle(.roundedBorder)
             }
             HStack(spacing: 8) {
                 Text("代理地址")
@@ -147,7 +188,7 @@ private struct SettingsView: View {
                 TextField("留空自动跟随系统代理", text: $zlib.proxyURL)
                     .textFieldStyle(.roundedBorder)
             }
-            Text("当前生效：\(zlib.effectiveProxyDisplay())")
+            Text("当前生效代理：\(zlib.effectiveProxyDisplay())")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 8) {
@@ -171,12 +212,8 @@ private struct SettingsView: View {
     private func checkZLib() async {
         isCheckingZLib = true
         defer { isCheckingZLib = false }
-        do {
-            let profile = try await ZLibService.shared.checkProfile()
-            zlibCheckResult = (true, "已就绪 · 今日剩余 \(profile.remaining) / \(profile.total)")
-        } catch {
-            zlibCheckResult = (false, error.localizedDescription)
-        }
+        let status = await ZLibService.shared.diagnose()
+        zlibCheckResult = (status.isReady, status.advice)
     }
 
     private func chooseZLibDirectory() {

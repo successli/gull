@@ -10,6 +10,13 @@ final class PDFReaderController: NSObject {
     private var zoom: PDFZoom = ReaderSettings.shared.pdfZoom
     private var annotations: [String: [(page: PDFPage, annotation: PDFAnnotation)]] = [:]
     private var tocUnits: [(index: Int, unit: Double)] = []
+    /// 章节进度条的段落，加载时按书签（或按页采样）构建一次，滚动上报直接复用。
+    private var cachedSegments: [ScrollMap.Segment] = []
+    private var scrollThrottleTask: Task<Void, Never>?
+    private var lastScrollReportTime: TimeInterval = 0
+    /// 滚动上报的最小间隔与尾部补发延迟（秒）。
+    private static let scrollReportInterval: TimeInterval = 0.060
+    private static let scrollSettleDelay: TimeInterval = 0.120
     nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var scrollObserver: NSObjectProtocol?
     private var restoring = false
@@ -53,6 +60,7 @@ final class PDFReaderController: NSObject {
         observeScrolling()
         applyScrollView()
         tocUnits = (model?.toc ?? []).compactMap { item in unit(forHref: item.href).map { (item.id, $0) } }
+        cachedSegments = makeSegments()
         applyZoom(preservingPosition: false)
         restoring = true
         DispatchQueue.main.async { [weak self] in
@@ -73,6 +81,9 @@ final class PDFReaderController: NSObject {
         pdfView.document = nil
         annotations.removeAll()
         tocUnits = []
+        cachedSegments = []
+        scrollThrottleTask?.cancel()
+        scrollThrottleTask = nil
     }
 
     private var insets = NSEdgeInsets()
@@ -115,7 +126,7 @@ final class PDFReaderController: NSObject {
         scrollObserver = NotificationCenter.default.addObserver(
             forName: NSView.boundsDidChangeNotification, object: clipView, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reportScroll() }
+            MainActor.assumeIsolated { self?.scheduleScrollReport() }
         }
     }
 
@@ -196,6 +207,36 @@ final class PDFReaderController: NSObject {
         pdfView.go(to: PDFDestination(page: page, at: NSPoint(x: bounds.minX, y: y)))
     }
 
+    /// 章节进度条用的段落：有书签时按位置排序一次，没有书签时按步长采样一次。
+    private func makeSegments() -> [ScrollMap.Segment] {
+        guard let document = pdfView.document else { return [] }
+        let titles = model?.toc ?? []
+        if !tocUnits.isEmpty {
+            return tocUnits.sorted { $0.unit < $1.unit }.map { .init(top: $0.unit, title: titles[safe: $0.index]?.title ?? "") }
+        }
+        // Without bookmarks, sample pages so a long document doesn't draw hundreds of segments.
+        let step = max(1, document.pageCount / 60)
+        return stride(from: 0, to: document.pageCount, by: step).map { .init(top: Double($0), title: "第 \($0 + 1) 页") }
+    }
+
+    /// 滚动中最多每 60ms 上报一次，其余只留一个 120ms 后的尾部补发。
+    private func scheduleScrollReport() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastScrollReportTime >= Self.scrollReportInterval {
+            scrollThrottleTask?.cancel()
+            scrollThrottleTask = nil
+            reportScroll()
+            return
+        }
+        guard scrollThrottleTask == nil else { return }
+        scrollThrottleTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.scrollSettleDelay))
+            guard !Task.isCancelled, let self else { return }
+            self.scrollThrottleTask = nil
+            self.reportScroll()
+        }
+    }
+
     private func reportScroll() {
         guard !restoring, let document = pdfView.document, document.pageCount > 0, let model else { return }
         let bounds = pdfView.bounds
@@ -205,18 +246,13 @@ final class PDFReaderController: NSObject {
 
         let pageCount = Double(document.pageCount)
         var map = ScrollMap(total: pageCount, viewportTop: top, viewportHeight: max(0.01, bottom - top))
-        if !tocUnits.isEmpty {
-            map.segments = tocUnits.sorted { $0.unit < $1.unit }.map { .init(top: $0.unit, title: model.toc[safe: $0.index]?.title ?? "") }
-        } else {
-            // Without bookmarks, sample pages so a long document doesn't draw hundreds of segments.
-            let step = max(1, document.pageCount / 60)
-            map.segments = stride(from: 0, to: document.pageCount, by: step).map { .init(top: Double($0), title: "第 \($0 + 1) 页") }
-        }
+        map.segments = cachedSegments
 
         var active: Int?
         for target in tocUnits where target.unit <= top + 0.05 { active = target.index }
         if active == nil { active = tocUnits.first?.index }
 
+        lastScrollReportTime = ProcessInfo.processInfo.systemUptime
         let maxTop = max(0.0001, pageCount - map.viewportHeight)
         model.pdfScrolled(map: map, activeToc: active)
         PositionStore.shared.setPosition(

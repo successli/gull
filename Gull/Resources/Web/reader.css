@@ -157,8 +157,8 @@ html.indent-first-line .book-content p {
 }
 
 .book-content img, .book-content svg { max-width: 100%; height: auto; }
-.book-content img { opacity: 0; transition: opacity 0.12s ease; }
-.book-content img.image-loaded { opacity: 1; }
+.book-content img { opacity: 0; }
+.book-content img.image-loaded { opacity: 1; transition: opacity 0.12s ease; }
 .book-content img.image-missing { display: none !important; }
 .book-content svg { display: block; }
 
@@ -191,6 +191,10 @@ html.indent-first-line .book-content p {
 }
 
 .book-content .gull-chapter { margin-bottom: 1em; }
+
+/* 滚动模式：每章做布局与样式隔离，WebKit 可跳过视口外章节的重排。
+   只用于非翻页模式，多栏翻页下会影响分栏与跳章位置。 */
+html:not(.paginated) .book-content .gull-chapter { contain: layout style; }
 
 /* Paginated: the book flows through fixed-height columns, two to a spread,
    and reader.js slides the strip of columns one spread at a time. The page

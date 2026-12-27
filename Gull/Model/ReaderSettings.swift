@@ -238,7 +238,7 @@ final class ReaderSettings {
             "lightTheme": "ivory",
             "darkTheme": "night",
             "showWebServerInToolbar": false,
-            "showZLibInToolbar": false,
+            "showZLibInToolbar": true,
         ])
         font = ReadingFont(rawValue: defaults.string(forKey: "font") ?? "") ?? .pingfang
         let storedSize = defaults.double(forKey: "fontSize")

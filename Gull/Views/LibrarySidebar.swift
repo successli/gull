@@ -11,37 +11,63 @@ struct LibrarySidebar: View {
     @FocusState private var listFocused: Bool
 
     var body: some View {
-        let _ = positions.revision
+        let _ = positions.uiRevision
         let sections = library.sections(filter: filter)
         let recents = filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? library.recentBooks(limit: 4)
             : []
 
         VStack(spacing: 0) {
-            // 顶部显眼「我的书架」入口，点一下随时回封面书架首页
+            // 顶部显眼「我的书架」与「在线找书」直达入口
             if let windowState {
-                Button {
-                    windowState.showingHome = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "square.grid.2x2")
-                            .foregroundStyle(windowState.showingHome ? Color.accentColor : .secondary)
-                        Text("我的书架")
-                            .font(.callout.weight(windowState.showingHome ? .semibold : .medium))
-                        Spacer()
-                        Text("\(library.books.count)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                VStack(spacing: 4) {
+                    Button {
+                        windowState.showingHome = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "square.grid.2x2")
+                                .foregroundStyle(windowState.showingHome ? Color.accentColor : .secondary)
+                            Text("我的书架")
+                                .font(.callout.weight(windowState.showingHome ? .semibold : .medium))
+                            Spacer()
+                            Text("\(library.books.count)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(windowState.showingHome ? Color.accentColor.opacity(0.14) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(windowState.showingHome ? Color.accentColor.opacity(0.14) : Color.clear)
-                    )
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+
+                    Button {
+                        windowState.showZLibSheet = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "icloud.and.arrow.down")
+                                .foregroundStyle(Color.accentColor)
+                            Text("在线找书")
+                                .font(.callout.weight(.medium))
+                            Spacer()
+                            Text("Z-Library")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(Color.accentColor.opacity(0.08))
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("打开 Z-Library 在线搜书与配置向导")
                 }
-                .buttonStyle(.plain)
                 .padding(.horizontal, 10)
                 .padding(.top, 8)
                 .padding(.bottom, 4)

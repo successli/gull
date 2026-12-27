@@ -4,6 +4,7 @@ import SwiftUI
 /// 封面书架首页：打开即见的温暖简洁阅读入口，支持全鼠标搜书、筛选、分类管理、导入单书与一键续读。
 struct LibraryHomeView: View {
     let onOpenBook: (String) -> Void
+    var onOpenZLib: (() -> Void)? = nil
 
     @Bindable private var library = LibraryStore.shared
     @Bindable private var positions = PositionStore.shared
@@ -76,7 +77,7 @@ struct LibraryHomeView: View {
     }
 
     private var filteredBooks: [LibraryBook] {
-        _ = positions.revision
+        _ = positions.uiRevision
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         var list = library.books.filter { book in
             if !query.isEmpty, !LibraryRules.matches(book, filter: query) { return false }
@@ -115,7 +116,7 @@ struct LibraryHomeView: View {
     }
 
     private var readingCount: Int {
-        _ = positions.revision
+        _ = positions.uiRevision
         return library.books.filter { !$0.finished && (positions.position(for: $0.filePath)?.progress ?? 0) > 0.005 }.count
     }
 
@@ -225,13 +226,23 @@ struct LibraryHomeView: View {
             .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
 
+            if let onOpenZLib {
+                Button(action: onOpenZLib) {
+                    Label("在线找书", systemImage: "icloud.and.arrow.down")
+                        .padding(.horizontal, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .help("通过 Z-Library 搜索并下载电子书到书库")
+            }
+
             Button {
                 library.importBooksFromPanel(window: NSApp.keyWindow, destinationFolder: selectedCategoryPath)
             } label: {
                 Label("导入书籍", systemImage: "plus")
                     .padding(.horizontal, 4)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bordered)
             .controlSize(.large)
             .help("选择单本或多本电子书导入书库")
 
@@ -495,6 +506,16 @@ struct LibraryHomeView: View {
             }
 
             HStack(spacing: 12) {
+                if let onOpenZLib {
+                    Button(action: onOpenZLib) {
+                        Label("在线找书 (Z-Library)", systemImage: "icloud.and.arrow.down")
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+
                 Button {
                     library.importBooksFromPanel(window: NSApp.keyWindow)
                 } label: {
@@ -502,7 +523,7 @@ struct LibraryHomeView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
                 .controlSize(.large)
 
                 Button {

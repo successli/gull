@@ -58,6 +58,8 @@ enum MainMenu {
         let menu = NSMenu(title: "文件")
         menu.addItem(item("导入书籍到书库…", #selector(ReaderWindowController.importBooksCommand(_:)), "i"))
         menu.addItem(item("添加书库文件夹…", #selector(ReaderWindowController.addBookFolder(_:)), "o", [.command, .shift]))
+        menu.addItem(item("在线找书（Z-Library）…", #selector(AppDelegate.showZLibSearch(_:)), "k", [.command, .shift],
+                          target: AppDelegate.shared))
         menu.addItem(.separator())
         menu.addItem(item("打开单本书籍…", #selector(AppDelegate.openDocument(_:)), "o", target: AppDelegate.shared))
         let recent = NSMenu(title: "最近打开")

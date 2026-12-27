@@ -31,6 +31,13 @@ struct FootnoteState: Equatable, Identifiable {
     var rect: CGRect
 }
 
+/// 滚动位置单独放在一个轻量可观察对象里：滚动时只有章节进度条跟随重绘，
+/// `ReaderDetailView` 等读取 `ReaderModel` 的视图不受影响。
+@Observable
+final class ScrollMapState {
+    var map = ScrollMap()
+}
+
 enum InspectorMode: String, CaseIterable, Identifiable {
     case toc, search
     var id: String { rawValue }
@@ -70,7 +77,8 @@ final class ReaderModel {
     private(set) var phase: Phase = .empty
     private(set) var toc: [FlatTocItem] = []
     private(set) var activeTocIndex: Int?
-    private(set) var scrollMap = ScrollMap()
+    /// 是否有可供章节进度条绘制的段落；只在有无变化时更新。
+    private(set) var hasScrollSegments = false
     private(set) var highlightKey = ""
     private(set) var searchResults: [SearchIndex.Result] = []
     private(set) var activeSearchIndex: Int?
@@ -87,6 +95,9 @@ final class ReaderModel {
 
     var isPDF: Bool { phase == .pdf }
     var hasBook: Bool { phase == .reflowable || phase == .pdf }
+
+    @ObservationIgnored let scrollState = ScrollMapState()
+    var scrollMap: ScrollMap { scrollState.map }
 
     var highlights: [Highlight] {
         HighlightStore.shared.highlights(for: highlightKey).sorted { $0.createdAt > $1.createdAt }
@@ -138,7 +149,8 @@ final class ReaderModel {
         toc = []
         tocTargets = []
         activeTocIndex = nil
-        scrollMap = ScrollMap()
+        scrollState.map = ScrollMap()
+        hasScrollSegments = false
         searchIndex = nil
         searchResults = []
         activeSearchIndex = nil
@@ -336,17 +348,24 @@ final class ReaderModel {
             let titles = Dictionary(toc.map { (BookPath.splitFragment($0.href).path, $0.title) }, uniquingKeysWith: { a, _ in a })
             segments = chapters.map { .init(top: $0.top, title: chapterHrefs[$0.id].flatMap { titles[$0] } ?? "") }
         }
-        scrollMap.segments = segments
-        scrollMap.total = height
-        scrollMap.viewportHeight = viewport
+        scrollState.map.segments = segments
+        scrollState.map.total = height
+        scrollState.map.viewportHeight = viewport
+        if hasScrollSegments != !segments.isEmpty { hasScrollSegments = !segments.isEmpty }
         updateActiveToc()
     }
 
     func readerScrolled(top: Double, height: Double, viewport: Double, position: ReadingPosition) {
-        scrollMap.viewportTop = top
-        scrollMap.total = height
-        scrollMap.viewportHeight = viewport
-        progressPercent = Int((min(1, max(0, position.progress)) * 100).rounded())
+        // 只有变化超过半像素才写回滚动图，避免同一位置反复重绘章节进度条。
+        var map = scrollState.map
+        if abs(map.viewportTop - top) > 0.5 || abs(map.total - height) > 0.5 || abs(map.viewportHeight - viewport) > 0.5 {
+            map.viewportTop = top
+            map.total = height
+            map.viewportHeight = viewport
+            scrollState.map = map
+        }
+        let newPercent = Int((min(1, max(0, position.progress)) * 100).rounded())
+        if newPercent != progressPercent { progressPercent = newPercent }
         updateActiveToc()
         if rendered, let filePath { PositionStore.shared.setPosition(position, for: filePath) }
     }
@@ -366,11 +385,17 @@ final class ReaderModel {
     // MARK: PDF reader events
 
     func pdfScrolled(map: ScrollMap, activeToc: Int?) {
-        if map != scrollMap { scrollMap = map }
+        if map != scrollState.map {
+            scrollState.map = map
+            let hasSegments = !map.segments.isEmpty
+            if hasScrollSegments != hasSegments { hasScrollSegments = hasSegments }
+        }
         if activeToc != activeTocIndex { activeTocIndex = activeToc }
         let maxTop = max(0.0001, map.total - map.viewportHeight)
-        progressPercent = Int((min(1, max(0, map.viewportTop / maxTop)) * 100).rounded())
-        pdfPageSummary = pdf.currentPageSummary
+        let newPercent = Int((min(1, max(0, map.viewportTop / maxTop)) * 100).rounded())
+        if newPercent != progressPercent { progressPercent = newPercent }
+        let summary = pdf.currentPageSummary
+        if summary != pdfPageSummary { pdfPageSummary = summary }
     }
 
     // MARK: Search

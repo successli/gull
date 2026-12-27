@@ -27,7 +27,7 @@ struct ReaderDetailView: View {
     }
 
     private var showsScrollbar: Bool {
-        settings.chapterScrollbar && model.hasBook && !model.scrollMap.segments.isEmpty
+        settings.chapterScrollbar && model.hasBook && model.hasScrollSegments
     }
 
     private var showsEdgePageButtons: Bool {
@@ -56,7 +56,7 @@ struct ReaderDetailView: View {
                         }
                     }
                     if showsScrollbar {
-                        ChapterScrollbar(map: model.scrollMap) { model.scrollTo(offset: $0) }
+                        ChapterScrollbarContainer(scrollState: model.scrollState) { model.scrollTo(offset: $0) }
                             .padding(.vertical, 12)
                             .padding(.trailing, 8)
                     }
@@ -346,6 +346,17 @@ private struct FootnoteOverlay: View {
 }
 
 // MARK: - 右侧章节进度条
+
+/// 章节进度条的隔离层：只有它读取滚动图，滚动时就只有这一小块重绘，
+/// 外层的 `ReaderDetailView` 与阅读区不跟着刷新。
+private struct ChapterScrollbarContainer: View {
+    let scrollState: ScrollMapState
+    let onJump: (Double) -> Void
+
+    var body: some View {
+        ChapterScrollbar(map: scrollState.map, onJump: onJump)
+    }
+}
 
 struct ChapterScrollbar: View {
     let map: ScrollMap

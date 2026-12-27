@@ -112,10 +112,14 @@ nonisolated struct ReadingPosition: Codable, Hashable, Sendable {
 final class PositionStore {
     static let shared = PositionStore()
 
-    private var positions: [String: ReadingPosition]
+    @ObservationIgnored private var positions: [String: ReadingPosition]
     /// 每次进度更新单调递增，供 WebServer `/api/library` 与桌面书架自动刷新。
-    private(set) var revision: UInt64 = 0
+    @ObservationIgnored private(set) var revision: UInt64 = 0
+    /// 仅供 SwiftUI 追踪：整数百分比变化、换书或 flush 时才递增，避免滚动每帧重绘侧栏。
+    private(set) var uiRevision: UInt64 = 0
     @ObservationIgnored private let persists: Bool
+    @ObservationIgnored private var lastRecordedPath: String?
+    @ObservationIgnored private var hasPendingUIUpdate = false
     @ObservationIgnored private lazy var saver = DebouncedSaver(delay: .seconds(1)) { [weak self] in
         guard let self, persists else { return }
         Storage.save(positions, to: "positions.json")
@@ -133,12 +137,12 @@ final class PositionStore {
     }
 
     func position(for path: String) -> ReadingPosition? {
-        _ = revision
+        _ = uiRevision
         return positions[path]
     }
 
     func lastReadAt(for path: String) -> Double {
-        _ = revision
+        _ = uiRevision
         return positions[path]?.lastReadAt ?? 0
     }
 
@@ -151,12 +155,26 @@ final class PositionStore {
         } else {
             clamped.lastReadAt = Date().timeIntervalSince1970 * 1000
         }
+        let oldPercent = positions[path].map { Int((min(1, max(0, $0.progress)) * 100).rounded()) }
+        let newPercent = Int((clamped.progress * 100).rounded())
         positions[path] = clamped
         revision &+= 1
+        // 同一本书在同一整数百分比内的滚动只记为待刷新，留到 flush() 再通知界面。
+        if oldPercent == nil || oldPercent != newPercent || lastRecordedPath != path {
+            uiRevision &+= 1
+            hasPendingUIUpdate = false
+        } else {
+            hasPendingUIUpdate = true
+        }
+        lastRecordedPath = path
         if persists { saver.schedule() }
     }
 
     func flush() {
+        if hasPendingUIUpdate {
+            hasPendingUIUpdate = false
+            uiRevision &+= 1
+        }
         guard persists else { return }
         saver.flush()
     }

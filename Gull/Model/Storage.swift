@@ -34,6 +34,8 @@ nonisolated enum Storage {
 /// Coalesces bursts of writes (scroll positions, rescans) into one save.
 final class DebouncedSaver {
     private var task: Task<Void, Never>?
+    /// 最近一次 schedule() 推到的截止时间；为 nil 表示没有待执行的保存。
+    private var deadline: ContinuousClock.Instant?
     private let delay: Duration
     private let action: () -> Void
 
@@ -43,19 +45,26 @@ final class DebouncedSaver {
     }
 
     func schedule() {
-        task?.cancel()
+        // 只顺延截止时间，不重建 Task：滚动时每帧调用也只是改一个时间戳。
+        deadline = ContinuousClock.now + delay
+        guard task == nil else { return }
         task = Task { [weak self] in
-            guard let delay = self?.delay else { return }
-            try? await Task.sleep(for: delay)
-            guard !Task.isCancelled else { return }
-            self?.action()
+            guard let self else { return }
+            while let target = self.deadline, ContinuousClock.now < target {
+                do { try await Task.sleep(until: target, clock: .continuous) } catch { return }
+            }
+            self.task = nil
+            self.deadline = nil
+            self.action()
         }
     }
 
     func flush() {
-        guard task != nil else { return }
+        guard task != nil || deadline != nil else { return }
+        // 取消后休眠会抛错，上面的任务随即退出，不会在 flush 之后再写一次。
         task?.cancel()
         task = nil
+        deadline = nil
         action()
     }
 }

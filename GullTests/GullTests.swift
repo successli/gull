@@ -1174,4 +1174,78 @@ import zlib
         #expect(ZLibHelpers.classifyFailure(exitCode: 2, stdout: "", stderr: "\u{1B}[31mBook not found\u{1B}[0m\n") == .commandFailed(exitCode: 2, message: "Book not found"))
         #expect(ZLibHelpers.classifyFailure(exitCode: 3, stdout: "", stderr: "") == .commandFailed(exitCode: 3, message: "命令执行失败（退出码 3）"))
     }
+
+    // MARK: 零终端配置包、登录脱敏与内置引擎路径
+
+    @Test func buildsLoginArgumentsAndSanitizesSecrets() {
+        #expect(
+            ZLibHelpers.buildLoginArguments(email: " a@b.com ", password: "s3cr3t!", domain: " https://z-lib.sk ", useEAPI: true)
+                == ["login", "--email", "a@b.com", "--password", "s3cr3t!", "--domain", "https://z-lib.sk", "--eapi"]
+        )
+        #expect(
+            ZLibHelpers.buildLoginArguments(email: "a@b.com", password: "pw", domain: "   ", useEAPI: false)
+                == ["login", "--email", "a@b.com", "--password", "pw"]
+        )
+        let redacted = ZLibHelpers.sanitizeSensitiveText("login failed for s3cr3t! on server", secrets: ["s3cr3t!", ""])
+        #expect(redacted == "login failed for *** on server")
+    }
+
+    @Test func exportsAndImportsConfigBundleSafely() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("zlib-bundle-\(UUID().uuidString)", isDirectory: true)
+        let srcDir = root.appendingPathComponent("src", isDirectory: true)
+        let dstDir = root.appendingPathComponent("dst", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+
+        try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try "{\"domain\":\"https://z-lib.sk\"}".write(to: srcDir.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        try "{\"token\":\"abc\"}".write(to: srcDir.appendingPathComponent("session.json"), atomically: true, encoding: .utf8)
+        try "ignored".write(to: srcDir.appendingPathComponent("secret.txt"), atomically: true, encoding: .utf8)
+
+        let data = try ZLibHelpers.exportConfigBundle(from: srcDir, proxyURL: " http://127.0.0.1:1082 ")
+        let imported = try ZLibHelpers.importConfigBundle(data, to: dstDir)
+        #expect(imported.importedFiles == ["config.json", "session.json"])
+        #expect(imported.proxyURL == "http://127.0.0.1:1082")
+        #expect(fm.fileExists(atPath: dstDir.appendingPathComponent("session.json").path))
+        #expect(!fm.fileExists(atPath: dstDir.appendingPathComponent("secret.txt").path))
+
+        // 拦截路径穿越与非白名单文件名
+        let malicious = ZLibConfigBundle(version: 1, exportedAt: "", files: ["../evil.txt": "bad", "other.json": "bad"], proxyURL: nil)
+        let maliciousData = try JSONEncoder().encode(malicious)
+        #expect(throws: ZLibError.self) {
+            _ = try ZLibHelpers.importConfigBundle(maliciousData, to: dstDir)
+        }
+    }
+
+    @Test func resolvesBundledCLIPath() {
+        let appURL = URL(fileURLWithPath: "/Applications/Gull.app")
+        #expect(ZLibService.bundledCLIPath(bundleURL: appURL) == "/Applications/Gull.app/Contents/Helpers/zlib")
+    }
+
+    @Test @MainActor func throttlesPositionStoreUIRevisionDuringSubPercentScroll() {
+        let store = PositionStore(ephemeralPositions: [:])
+        let book = "/tmp/test-book.epub"
+
+        // 首次记录必触发 uiRevision
+        store.setPosition(ReadingPosition(progress: 0.101, chapterId: "c1", ratio: 0.1), for: book)
+        #expect(store.revision == 1)
+        #expect(store.uiRevision == 1)
+
+        // 同一 10% 整数区间内微滚：revision 仍递增（供 WebServer），uiRevision 不变（避免侧栏 60fps 重绘）
+        store.setPosition(ReadingPosition(progress: 0.102, chapterId: "c1", ratio: 0.12), for: book)
+        store.setPosition(ReadingPosition(progress: 0.104, chapterId: "c1", ratio: 0.14), for: book)
+        #expect(store.revision == 3)
+        #expect(store.uiRevision == 1)
+
+        // 跨过 11% 时触发 uiRevision
+        store.setPosition(ReadingPosition(progress: 0.111, chapterId: "c1", ratio: 0.2), for: book)
+        #expect(store.revision == 4)
+        #expect(store.uiRevision == 2)
+
+        // flush 同步未通知的微调
+        store.setPosition(ReadingPosition(progress: 0.112, chapterId: "c1", ratio: 0.21), for: book)
+        #expect(store.uiRevision == 2)
+        store.flush()
+        #expect(store.uiRevision == 3)
+    }
 }

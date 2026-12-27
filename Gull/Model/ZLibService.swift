@@ -152,6 +152,78 @@ nonisolated struct ZLibProcessOutput: Sendable {
     let stderr: Data
 }
 
+/// Z-Library 找书配置包：把已登录电脑的 zlib 配置文件打包成一个文件，
+/// 发到家人电脑一键导入即可使用，全程不用命令行。内容含登录凭证，需按敏感数据处理。
+nonisolated struct ZLibConfigBundle: Codable, Equatable, Sendable {
+    static let currentVersion = 1
+    /// 允许进出配置包的文件名白名单，同时用于拦截路径穿越
+    static let allowedFileNames = ["config.json", "session.json", ".env"]
+
+    var version: Int
+    /// 导出时间（ISO 8601），仅用于给人看
+    var exportedAt: String
+    /// 文件名 → 文件内容（UTF-8）
+    var files: [String: String]
+    var proxyURL: String?
+
+    init(version: Int = ZLibConfigBundle.currentVersion, exportedAt: String = "",
+         files: [String: String] = [:], proxyURL: String? = nil) {
+        self.version = version
+        self.exportedAt = exportedAt
+        self.files = files
+        self.proxyURL = proxyURL
+    }
+}
+
+/// 「检测连接」的健康状态，附带大白话说明，供界面直接展示。
+nonisolated enum ZLibHealthStatus: Equatable, Sendable {
+    case ready(profile: ZLibProfile, cliPath: String, isBundled: Bool)
+    case cliMissing
+    case notLoggedIn(message: String)
+    case networkIssue(message: String)
+    case failed(message: String)
+
+    var isReady: Bool {
+        if case .ready = self { return true }
+        return false
+    }
+
+    /// 一句话标题
+    var title: String {
+        switch self {
+        case .ready: "连接正常"
+        case .cliMissing: "未安装找书引擎"
+        case .notLoggedIn: "尚未登录"
+        case .networkIssue: "网络未连通"
+        case .failed: "检测失败"
+        }
+    }
+
+    /// 状态携带的技术性原因，ready 与 cliMissing 没有附加信息
+    var message: String? {
+        switch self {
+        case .ready, .cliMissing: nil
+        case let .notLoggedIn(message), let .networkIssue(message), let .failed(message): message
+        }
+    }
+
+    /// 大白话诊断结论与下一步建议
+    var advice: String {
+        switch self {
+        case let .ready(profile, _, _):
+            "连接正常，可以直接搜书下载。今日剩余 \(profile.remaining) / \(profile.total) 本。"
+        case .cliMissing:
+            "这台电脑还没有找书引擎（zlib）。请用「方案三」导入 zlib 程序，或安装内置引擎的 Folio 版本。"
+        case .notLoggedIn:
+            "还没登录 Z-Library。导入家人分享的配置包，或在「方案二」输入账号密码登录即可。"
+        case .networkIssue:
+            "连不上 Z-Library，多半是网络或代理问题。先确认电脑能正常打开网页；需要代理的话，在下方「代理地址」填好后点「检测连接」重试。"
+        case .failed:
+            "找书引擎运行出错。可点「检测连接」重试；仍不行时，在「方案二」重新登录或导入配置包。"
+        }
+    }
+}
+
 // MARK: - 纯函数工具
 
 nonisolated enum ZLibHelpers {
@@ -300,7 +372,152 @@ nonisolated enum ZLibHelpers {
         return .commandFailed(exitCode: exitCode, message: message)
     }
 
+    /// 判断报错文本是否指向网络或代理问题（DNS 解析失败、连接被拒、TLS、意外断开等）
+    static func isNetworkFailureMessage(_ text: String) -> Bool {
+        let lower = stripANSI(text).lowercased()
+        let hints = ["eof", "no such host", "connection refused", "proxy", "tls", "network", "timed out"]
+        return hints.contains(where: lower.contains)
+    }
+
+    // MARK: 登录
+
+    /// 拼装 `zlib login --email <email> --password <password> [--domain <domain>] [--eapi]`
+    static func buildLoginArguments(email: String, password: String, domain: String? = nil, useEAPI: Bool = false) -> [String] {
+        var arguments = ["login", "--email", email.trimmingCharacters(in: .whitespacesAndNewlines), "--password", password]
+        let trimmedDomain = (domain ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedDomain.isEmpty {
+            arguments += ["--domain", trimmedDomain]
+        }
+        if useEAPI {
+            arguments.append("--eapi")
+        }
+        return arguments
+    }
+
+    /// 把密码等敏感串替换为 `***`，避免登录失败时密码随报错信息出现在界面上。
+    /// 较长的敏感串优先替换，避免只遮住一部分。
+    static func sanitizeSensitiveText(_ text: String, secrets: [String]) -> String {
+        var result = text
+        for secret in Set(secrets.filter { !$0.isEmpty }).sorted(by: { $0.count > $1.count }) {
+            result = result.replacingOccurrences(of: secret, with: "***")
+        }
+        return result
+    }
+
+    // MARK: 配置包
+
+    /// 读取 `configDirectory` 中存在的白名单文件并编码为配置包数据。
+    /// 本机没有账号配置与会话时抛错，提示先登录再导出。
+    static func exportConfigBundle(from configDirectory: URL, proxyURL: String?) throws -> Data {
+        var files: [String: String] = [:]
+        for name in ZLibConfigBundle.allowedFileNames {
+            let fileURL = configDirectory.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: fileURL),
+                  let text = String(data: data, encoding: .utf8) else { continue }
+            files[name] = text
+        }
+        guard files["session.json"] != nil || files["config.json"] != nil else {
+            throw ZLibError.commandFailed(exitCode: 1, message: "本机尚未配置或登录 Z-Library，请先登录成功后再导出配置包")
+        }
+
+        var bundle = ZLibConfigBundle(
+            version: ZLibConfigBundle.currentVersion,
+            exportedAt: ISO8601DateFormatter().string(from: Date()),
+            files: files
+        )
+        bundle.proxyURL = normalizedProxyURL(proxyURL)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(bundle)
+    }
+
+    /// 解码配置包并把白名单内的文件写入 `configDirectory`，返回导入的文件名与包内代理地址。
+    /// 文件名只接受白名单，带路径分隔符或 `..` 的键一律丢弃，杜绝路径穿越。
+    static func importConfigBundle(_ data: Data, to configDirectory: URL) throws -> (importedFiles: [String], proxyURL: String?) {
+        let bundle: ZLibConfigBundle
+        do {
+            bundle = try JSONDecoder().decode(ZLibConfigBundle.self, from: data)
+        } catch {
+            throw ZLibError.invalidOutput("配置包无法识别，请确认选择的是 .folio-zlib 配置文件")
+        }
+        guard bundle.version == ZLibConfigBundle.currentVersion else {
+            throw ZLibError.invalidOutput("配置包版本（\(bundle.version)）与当前 Folio 不兼容，请升级 Folio 后重新导入")
+        }
+
+        let allowedNames = Set(ZLibConfigBundle.allowedFileNames)
+        let files = bundle.files
+            .filter { allowedNames.contains($0.key) && !$0.value.isEmpty }
+            .sorted { $0.key < $1.key }
+        guard !files.isEmpty else {
+            throw ZLibError.invalidOutput("配置包不包含有效的 Z-Library 配置文件")
+        }
+
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(atPath: configDirectory.path, withIntermediateDirectories: true)
+        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configDirectory.path)
+
+        var importedFiles: [String] = []
+        for (name, content) in files {
+            let target = configDirectory.appendingPathComponent(name)
+            try Data(content.utf8).write(to: target, options: .atomic)
+            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+            importedFiles.append(name)
+        }
+        return (importedFiles, normalizedProxyURL(bundle.proxyURL))
+    }
+
+    // MARK: 引擎安装
+
+    /// 把用户选择的 zlib 可执行文件复制到 `destinationURL` 并赋予可执行权限，返回目标路径。
+    /// 目标已存在时先移除旧文件再复制；源与目标相同则只补权限，避免把源文件删掉。
+    static func installCLIBinary(from sourceURL: URL, to destinationURL: URL) throws -> String {
+        let fileManager = FileManager.default
+        let sourcePath = sourceURL.standardizedFileURL.path
+        let destinationPath = destinationURL.standardizedFileURL.path
+
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: sourcePath, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            throw ZLibError.commandFailed(exitCode: 1, message: "未找到 zlib 程序文件：\(sourceURL.path)")
+        }
+
+        if sourcePath != destinationPath {
+            try fileManager.createDirectory(
+                atPath: destinationURL.deletingLastPathComponent().standardizedFileURL.path,
+                withIntermediateDirectories: true
+            )
+            if fileManager.fileExists(atPath: destinationPath) {
+                var existingIsDirectory: ObjCBool = false
+                let occupiedByFolder = fileManager.fileExists(atPath: destinationPath, isDirectory: &existingIsDirectory)
+                    && existingIsDirectory.boolValue
+                guard !occupiedByFolder else {
+                    throw ZLibError.commandFailed(exitCode: 1, message: "目标位置被同名文件夹占用，无法安装：\(destinationPath)")
+                }
+                // 先移走旧文件再复制；复制失败时把旧文件放回，不留下半截状态
+                let backupPath = destinationPath + ".bak-\(UUID().uuidString)"
+                try fileManager.moveItem(atPath: destinationPath, toPath: backupPath)
+                do {
+                    try fileManager.copyItem(atPath: sourcePath, toPath: destinationPath)
+                } catch {
+                    try? fileManager.moveItem(atPath: backupPath, toPath: destinationPath)
+                    throw error
+                }
+                try? fileManager.removeItem(atPath: backupPath)
+            } else {
+                try fileManager.copyItem(atPath: sourcePath, toPath: destinationPath)
+            }
+        }
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destinationPath)
+        return destinationPath
+    }
+
     // MARK: 私有辅助
+
+    /// 去除空白后的代理地址，空串视为未设置
+    private static func normalizedProxyURL(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
 
     /// 多个候选时优先电子书扩展名，并取修改时间最新的一个
     private static func pickBookFile(from entries: [String: Date]) -> String? {
@@ -401,6 +618,16 @@ final class ZLibService {
         "/usr/local/bin/zlib",
     ]
 
+    /// App 包内置的 zlib 引擎路径（构建打包时嵌入，开箱即用）
+    nonisolated static func bundledCLIPath(bundleURL: URL = Bundle.main.bundleURL) -> String {
+        bundleURL.appendingPathComponent("Contents/Helpers/zlib").path
+    }
+
+    /// zlib CLI 存放账号配置与会话的目录
+    static var defaultConfigDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/zlib", isDirectory: true)
+    }
+
     var cliPath: String {
         didSet { defaults.set(cliPath, forKey: "zlibCLIPath") }
     }
@@ -434,8 +661,15 @@ final class ZLibService {
         if !custom.isEmpty {
             paths.append((custom as NSString).expandingTildeInPath)
         }
+        // 顺序：用户自定义路径 → App 内置引擎 → 常见安装位置
+        paths.append(Self.bundledCLIPath())
         paths += Self.defaultSearchPaths
         return paths
+    }
+
+    /// 当前是否正在使用 App 内置的 zlib 引擎
+    var isUsingBundledCLI: Bool {
+        resolvedCLIPath() == Self.bundledCLIPath()
     }
 
     private var manualProxy: String? {
@@ -686,5 +920,86 @@ final class ZLibService {
             stdout: String(data: output.stdout, encoding: .utf8) ?? "",
             stderr: String(data: output.stderr, encoding: .utf8) ?? ""
         )
+    }
+
+    // MARK: 零终端配置
+
+    /// 把本机已登录的 zlib 配置打包；`includeProxy` 为 true 时附带当前生效的代理地址
+    func exportConfigBundleData(includeProxy: Bool) throws -> Data {
+        try ZLibHelpers.exportConfigBundle(
+            from: Self.defaultConfigDirectory,
+            proxyURL: includeProxy ? effectiveProxyURL() : nil
+        )
+    }
+
+    /// 导入配置包到本机 zlib 配置目录，返回导入的文件名；包内带代理地址且 `applyProxy` 时一并写入设置
+    func importConfigBundleData(_ data: Data, applyProxy: Bool = true) throws -> [String] {
+        let result = try ZLibHelpers.importConfigBundle(data, to: Self.defaultConfigDirectory)
+        if applyProxy, let importedProxy = result.proxyURL {
+            proxyURL = importedProxy
+        }
+        return result.importedFiles
+    }
+
+    /// 把用户选择的 zlib 可执行文件安装到 ~/.local/bin/zlib，返回安装后的路径。
+    /// 之前填过的自定义路径若已失效则清空，交回自动探测。
+    func installCLIFromFile(_ sourceURL: URL) throws -> String {
+        let destination = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/zlib")
+        let installedPath = try ZLibHelpers.installCLIBinary(from: sourceURL, to: destination)
+        let custom = cliPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !custom.isEmpty, !fileManager.isExecutableFile(atPath: (custom as NSString).expandingTildeInPath) {
+            cliPath = ""
+        }
+        return installedPath
+    }
+
+    /// 用账号密码登录 Z-Library；失败时遮住密码后再抛出，避免密码出现在报错里
+    func login(email: String, password: String, domain: String? = nil, useEAPI: Bool = false) async throws {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedEmail.isEmpty, !password.isEmpty else {
+            throw ZLibError.commandFailed(exitCode: 1, message: "请输入 Z-Library 的账号邮箱与密码")
+        }
+        let arguments = ZLibHelpers.buildLoginArguments(email: trimmedEmail, password: password, domain: domain, useEAPI: useEAPI)
+        let output = try await run(arguments, timeout: 45)
+        guard output.exitCode != 0 else { return }
+        throw ZLibHelpers.classifyFailure(
+            exitCode: output.exitCode,
+            stdout: ZLibHelpers.sanitizeSensitiveText(String(data: output.stdout, encoding: .utf8) ?? "", secrets: [password]),
+            stderr: ZLibHelpers.sanitizeSensitiveText(String(data: output.stderr, encoding: .utf8) ?? "", secrets: [password])
+        )
+    }
+
+    /// 退出登录：先让 zlib 清除会话，再兜底删除 session.json；任一步失败都不阻断后续清理
+    func logout() async throws {
+        _ = try? await run(["logout"], timeout: 15)
+        let sessionFile = Self.defaultConfigDirectory.appendingPathComponent("session.json")
+        if fileManager.fileExists(atPath: sessionFile.path) {
+            try fileManager.removeItem(at: sessionFile)
+        }
+    }
+
+    /// 一键连通性检测：引擎 → 登录 → 网络，逐层给出大白话结论
+    func diagnose() async -> ZLibHealthStatus {
+        guard let cliPath = resolvedCLIPath() else { return .cliMissing }
+        do {
+            let profile = try await checkProfile()
+            return .ready(profile: profile, cliPath: cliPath, isBundled: cliPath == Self.bundledCLIPath())
+        } catch let error as ZLibError {
+            switch error {
+            case .notLoggedIn:
+                return .notLoggedIn(message: "zlib 尚未登录或登录已过期")
+            case .timeout:
+                return .networkIssue(message: "连接超时")
+            case let .commandFailed(_, message), let .invalidOutput(message):
+                if ZLibHelpers.isNetworkFailureMessage(message) {
+                    return .networkIssue(message: message)
+                }
+                return .failed(message: message)
+            case .cliNotFound, .invalidQuery, .downloadDirectoryUnavailable:
+                return .failed(message: error.localizedDescription)
+            }
+        } catch {
+            return .failed(message: error.localizedDescription)
+        }
     }
 }

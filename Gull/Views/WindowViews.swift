@@ -36,17 +36,27 @@ struct LibraryWindowView: View {
         } detail: {
             Group {
                 if state.showingHome || !model.hasBook && model.phase == .empty {
-                    LibraryHomeView(onOpenBook: { path in
-                        library.activePath = path
-                        state.showingHome = false
-                    })
+                    LibraryHomeView(
+                        onOpenBook: { path in
+                            library.activePath = path
+                            state.showingHome = false
+                        },
+                        onOpenZLib: {
+                            state.showZLibSheet = true
+                        }
+                    )
                 } else {
                     ReaderDetailView(model: model, windowState: state)
                 }
             }
             .readerChrome(model: model, windowState: state)
         }
-        .sheet(isPresented: $state.showZLibSheet) { ZLibSheetView() }
+        .sheet(isPresented: $state.showZLibSheet) {
+            ZLibSheetView(onOpenDownloadedBook: { path in
+                library.activePath = path
+                state.showingHome = false
+            })
+        }
         .onChange(of: library.activePath, initial: true) { _, path in
             var isDirectory: ObjCBool = false
             let isFolder = path.map { FileManager.default.fileExists(atPath: $0, isDirectory: &isDirectory) } == true
@@ -143,9 +153,10 @@ private struct ReaderChrome: ViewModifier {
                         Button {
                             windowState.showZLibSheet = true
                         } label: {
-                            Label("Z-Library", systemImage: "icloud.and.arrow.down")
+                            Label("找书", systemImage: "icloud.and.arrow.down")
+                                .labelStyle(.titleAndIcon)
                         }
-                        .help("从 Z-Library 搜索并下载电子书")
+                        .help("在线找书（Z-Library）")
                     }
                     if settings.showWebServerInToolbar {
                         WebServerToolbarButton()

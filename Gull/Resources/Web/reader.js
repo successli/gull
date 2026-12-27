@@ -25,6 +25,12 @@
   let ready = false;
   let restoreAnchor = null; // { section, ratio } held while late images settle
   let restoreUntil = 0;
+  // 恢复位置用的输入监听只在 restoreAnchor 持有期间存在，正常阅读时 window 上零 wheel 监听器。
+  let restoringListenersAttached = false;
+  // 脚注弹出后置位，只有确实打开着才随滚动发送关闭消息。
+  let footnoteOpen = false;
+  // 翻页模式的 wheel 监听按需挂载，非翻页阅读时不占用 WebKit 的异步滚动线程。
+  let paginatedWheelAttached = false;
 
   // Paginated mode lays the book out in fixed-height columns, two to a spread,
   // and shows one spread at a time by translating the column strip. Positions
@@ -135,6 +141,9 @@
     spread = 0;
     spreadAnchor = null;
     content.style.transform = '';
+    clearScrollReportTimers();
+    sectionMetrics = [];
+    cachedDocHeight = 0;
 
     highlights = config.highlights || [];
     searchTerms = config.searchTerms || [];
@@ -178,7 +187,7 @@
           if (chapter.bodyClasses) section.classList.add(...chapter.bodyClasses.split(' '));
           section.id = 'chapter-' + chapter.id;
           section.innerHTML = chapter.html;
-          prepareChapter(section);
+          prepareChapter(section, index);
           applyHighlightsToChapter(chapter.id, section);
           content.appendChild(section);
           sections.push(section);
@@ -195,6 +204,7 @@
 
     layoutPages();
     restorePosition(config.position);
+    refreshScrollMetrics();
     content.classList.add('ready');
     ready = true;
     requestAnimationFrame(() => root.classList.remove('instant'));
@@ -229,7 +239,7 @@
     }
   }
 
-  function prepareChapter(section) {
+  function prepareChapter(section, chapterIndex = 0) {
     for (const aside of section.querySelectorAll('aside')) {
       const type = aside.getAttribute('epub:type');
       if (type === 'footnote' || type === 'rearnote' || type === 'endnote') aside.style.display = 'none';
@@ -247,6 +257,8 @@
     for (const img of section.querySelectorAll('img')) {
       if (!img.getAttribute('src')) { img.classList.add('image-missing'); continue; }
       img.decoding = 'async';
+      // 前 2 章立即加载，其余章节的图片靠近视口时再加载，缩短首屏渲染时间。
+      img.loading = chapterIndex > 1 ? 'lazy' : 'eager';
       if (img.complete && img.naturalWidth > 0) img.classList.add('image-loaded');
     }
   }
@@ -271,6 +283,20 @@
   // k * spreadWidth().
 
   let sections = [];       // the chapter sections, in order
+  // 滚动模式下各章节的几何指标（{ top, height }）与文档总高度，只在布局变化时读取一次，
+  // 滚动过程中查内存即可，不触发 DOM 布局。
+  let sectionMetrics = [];
+  let cachedDocHeight = 0;
+
+  /** 非翻页模式下一次性读取章节偏移与文档高度，填充滚动几何缓存。 */
+  function refreshScrollMetrics() {
+    sectionMetrics = [];
+    cachedDocHeight = 0;
+    if (paginated) return;
+    const base = content.offsetTop;
+    sectionMetrics = sections.map(section => ({ top: base + section.offsetTop, height: section.offsetHeight || 1 }));
+    cachedDocHeight = root.scrollHeight;
+  }
 
   const spreadWidth = () => content.clientWidth + COLUMN_GAP;
   const columnWidth = () => (content.clientWidth - COLUMN_GAP * (columnsPerSpread - 1)) / columnsPerSpread;
@@ -286,10 +312,10 @@
   const spreadCount = () => Math.max(1, Math.ceil(columnCount() / columnsPerSpread));
   const viewPosition = () => paginated ? spread * spreadWidth() : window.scrollY;
   const viewLength = () => paginated ? spreadWidth() : window.innerHeight;
-  const documentLength = () => paginated ? spreadCount() * spreadWidth() : root.scrollHeight;
+  const documentLength = () => paginated ? spreadCount() * spreadWidth() : (cachedDocHeight || root.scrollHeight);
   const maxPosition = () => paginated
     ? (spreadCount() - 1) * spreadWidth()
-    : Math.max(0, root.scrollHeight - window.innerHeight);
+    : Math.max(0, documentLength() - window.innerHeight);
 
   /** Where an element starts. */
   function positionOf(el) {
@@ -304,6 +330,18 @@
 
   /** The chapter at a position and how far into it that is. */
   function anchorAt(position) {
+    // 滚动模式下章节没变过就用缓存的几何指标二分查找，不读取 offsetTop / offsetHeight。
+    if (!paginated && sectionMetrics.length > 0 && sectionMetrics.length === sections.length) {
+      let cachedLo = 0;
+      let cachedHi = sectionMetrics.length - 1;
+      let cachedIndex = 0;
+      while (cachedLo <= cachedHi) {
+        const mid = (cachedLo + cachedHi) >> 1;
+        if (sectionMetrics[mid].top <= position) { cachedIndex = mid; cachedLo = mid + 1; } else { cachedHi = mid - 1; }
+      }
+      const metric = sectionMetrics[cachedIndex];
+      return { section: sections[cachedIndex], ratio: Math.max(0, Math.min(1, (position - metric.top) / metric.height)) };
+    }
     let lo = 0;
     let hi = sections.length - 1;
     let found = sections[0];
@@ -354,7 +392,7 @@
 
   /** Moves the reader to a position at the user's request. */
   function goTo(position) {
-    restoreAnchor = null;
+    clearRestoreAnchor();
     show(position);
     if (paginated) spreadAnchor = spreadTextAnchor();
   }
@@ -362,7 +400,7 @@
   /** Brings an element into view, as a link, search result, or highlight jump does. */
   function reveal(element, block) {
     if (!paginated) {
-      restoreAnchor = null;
+      clearRestoreAnchor();
       element.scrollIntoView({ behavior: 'instant', block });
       return;
     }
@@ -381,11 +419,12 @@
   }
 
   function restorePosition(position) {
-    restoreAnchor = null;
+    clearRestoreAnchor();
     if (!position) return;
     const section = position.chapterId ? sectionFor(position.chapterId) : null;
     if (section) {
       restoreAnchor = { section, ratio: position.ratio || 0 };
+      syncRestoringListeners();
       restoreUntil = performance.now() + RESTORE_SETTLE_MS;
       applyAnchor(restoreAnchor);
     } else if (typeof position.progress === 'number') {
@@ -393,23 +432,43 @@
     }
     // Paginated, the spread's first words hold the place instead.
     if (paginated) {
-      restoreAnchor = null;
+      clearRestoreAnchor();
       spreadAnchor = spreadTextAnchor();
+    }
+  }
+
+  /** 清空恢复锚点，并随之移除只为它服务的输入监听。 */
+  function clearRestoreAnchor() {
+    restoreAnchor = null;
+    syncRestoringListeners();
+  }
+
+  /** 只有持有恢复锚点时才挂载输入监听，锚点一清空就立刻全部移除。 */
+  function syncRestoringListeners() {
+    const wanted = restoreAnchor !== null;
+    if (wanted === restoringListenersAttached) return;
+    restoringListenersAttached = wanted;
+    if (wanted) {
+      window.addEventListener('wheel', stopRestoring, { passive: true });
+      window.addEventListener('keydown', stopRestoring);
+      window.addEventListener('mousedown', stopRestoring);
+    } else {
+      window.removeEventListener('wheel', stopRestoring);
+      window.removeEventListener('keydown', stopRestoring);
+      window.removeEventListener('mousedown', stopRestoring);
     }
   }
 
   // Images above the restored position load after the first scroll; keep the
   // reader pinned to the same text until the user scrolls on their own.
-  const stopRestoring = () => { restoreAnchor = null; };
-  window.addEventListener('wheel', stopRestoring, { passive: true });
-  window.addEventListener('keydown', stopRestoring);
-  window.addEventListener('mousedown', stopRestoring);
+  function stopRestoring() { clearRestoreAnchor(); }
 
   // --- Pages -------------------------------------------------------------------
 
   /** Sizes the columns to the window. Paginated mode only. */
   function layoutPages() {
     root.classList.toggle('paginated', paginated);
+    syncPaginatedWheel();
     if (!paginated) {
       content.style.transform = '';
       return;
@@ -499,7 +558,7 @@
   let wheelTotal = 0;
   let wheelSpent = false;
   let wheelTimer = null;
-  window.addEventListener('wheel', (event) => {
+  function handlePaginatedWheel(event) {
     if (!paginated) return;
     event.preventDefault();
     if (!ready || event.ctrlKey) return;
@@ -510,7 +569,19 @@
     if (Math.abs(wheelTotal) < 24) return;
     wheelSpent = true;
     turnPage(Math.sign(wheelTotal));
-  }, { passive: false });
+  }
+
+  /**
+   * 阻止默认行为的 wheel 监听会让 WebKit 退回主线程同步滚动，所以只在翻页模式挂载，
+   * 切回滚动模式的那一刻就摘掉。
+   */
+  function syncPaginatedWheel() {
+    const wanted = paginated === true;
+    if (wanted === paginatedWheelAttached) return;
+    paginatedWheelAttached = wanted;
+    if (wanted) window.addEventListener('wheel', handlePaginatedWheel, { passive: false });
+    else window.removeEventListener('wheel', handlePaginatedWheel);
+  }
 
   // --- Layout and scroll reports ------------------------------------------
 
@@ -533,6 +604,7 @@
     if (layoutTimer) return;
     layoutTimer = setTimeout(() => {
       layoutTimer = null;
+      refreshScrollMetrics();
       reportLayout();
       reportScroll();
     }, 120);
@@ -555,36 +627,66 @@
     });
   }
 
+  // 滚动模式下的上报节流：滚动中最多每 80ms 一次，停滚后补发一次精准的最终位置。
+  const SCROLL_REPORT_INTERVAL_MS = 80;
+  const SCROLL_SETTLE_DELAY_MS = 140;
   let scrollFrame = null;
-  function reportScroll() {
-    if (!ready) return;
-    const anchor = currentAnchor();
-    const top = viewPosition();
-    const max = maxPosition();
-    post({
-      type: 'scroll',
-      top,
-      height: documentLength(),
-      viewport: viewLength(),
-      progress: max > 0 ? Math.min(1, top / max) : 0,
-      chapterId: anchor ? chapterIdOf(anchor.section) : null,
-      ratio: anchor ? anchor.ratio : 0,
-    });
+  let scrollSettleTimer = null;
+  let lastScrollReportAt = 0;
+  const supportsScrollEnd = 'onscrollend' in window;
+
+  function clearScrollReportTimers() {
+    if (scrollFrame !== null) { cancelAnimationFrame(scrollFrame); scrollFrame = null; }
+    if (scrollSettleTimer !== null) { clearTimeout(scrollSettleTimer); scrollSettleTimer = null; }
   }
 
-  /** The view scrolled or turned a page: report it (once a frame) and close any footnote. */
+  /** 立刻上报当前位置，并记下这次上报的时间。 */
+  function reportScrollNow() {
+    clearScrollReportTimers();
+    lastScrollReportAt = performance.now();
+    reportScroll();
+  }
+
+  // 浏览器支持 scrollend 时，停滚瞬间就补发，不必等满尾部延迟。
+  function handleScrollEnd() {
+    if (scrollSettleTimer !== null) reportScrollNow();
+  }
+  if (supportsScrollEnd) window.addEventListener('scrollend', handleScrollEnd, { passive: true });
+
+  /** The view scrolled or turned a page: report it and close any footnote that is open. */
   function viewMoved() {
-    post({ type: 'dismissFootnote' });
-    if (scrollFrame !== null) return;
-    scrollFrame = requestAnimationFrame(() => {
-      scrollFrame = null;
-      reportScroll();
-    });
+    if (footnoteOpen) {
+      footnoteOpen = false;
+      post({ type: 'dismissFootnote' });
+    }
+    if (paginated) {
+      if (scrollFrame !== null) return;
+      scrollFrame = requestAnimationFrame(() => { scrollFrame = null; reportScroll(); });
+      return;
+    }
+    if (performance.now() - lastScrollReportAt >= SCROLL_REPORT_INTERVAL_MS) {
+      // 这一帧就要上报，之前挂的尾部补发不再需要。
+      if (scrollSettleTimer !== null) { clearTimeout(scrollSettleTimer); scrollSettleTimer = null; }
+      if (scrollFrame !== null) return;
+      scrollFrame = requestAnimationFrame(reportScrollNow);
+      return;
+    }
+    // 上报间隔未到：只保留一个尾部定时器，最后一次滚动事件后停稳再补发。
+    clearTimeout(scrollSettleTimer);
+    scrollSettleTimer = setTimeout(reportScrollNow, SCROLL_SETTLE_DELAY_MS);
   }
 
   window.addEventListener('scroll', viewMoved, { passive: true });
 
-  new ResizeObserver(() => layoutChanged()).observe(content);
+  // 内容框尺寸取整后没变（亚像素抖动）就不触发重新布局。
+  let lastContentSize = '';
+  new ResizeObserver((entries) => {
+    const box = entries.length > 0 ? entries[entries.length - 1].contentRect : null;
+    const size = box ? `${Math.round(box.width)}x${Math.round(box.height)}` : '';
+    if (size === lastContentSize) return;
+    lastContentSize = size;
+    layoutChanged();
+  }).observe(content);
   window.addEventListener('resize', () => layoutChanged());
 
   // --- Style -----------------------------------------------------------------
@@ -605,6 +707,7 @@
     root.classList.toggle('text-justify', style.textJustify !== false);
     paginated = !!style.paginated;
     layoutPages();
+    syncPaginatedWheel();
     const theme = style.theme;
     if (theme) {
       root.classList.toggle('theme-dark', !!theme.dark);
@@ -635,6 +738,7 @@
     }
     await waitForFonts();
     layoutPages();
+    refreshScrollMetrics();
     applyAnchor(anchor);
     if (paginated) spreadAnchor = spreadTextAnchor();
     updateFolios();
@@ -649,7 +753,7 @@
   // --- Navigation ------------------------------------------------------------
 
   function scrollToHref(href, fallbackChapterId) {
-    restoreAnchor = null;
+    clearRestoreAnchor();
     const resolved = resolveHref(href, fallbackChapterId);
     if (!resolved) return false;
     reveal(resolved.element, 'start');
@@ -684,6 +788,7 @@
       if (text) {
         const anchor = link.closest('sup') || link;
         post({ type: 'footnote', text, rect: rectOf(anchor.getBoundingClientRect()) });
+        footnoteOpen = true;
         return;
       }
     }
