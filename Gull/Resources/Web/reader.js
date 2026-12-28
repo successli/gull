@@ -641,6 +641,22 @@
   let lastScrollReportAt = 0;
   const supportsScrollEnd = 'onscrollend' in window;
 
+  function reportScroll() {
+    if (!ready) return;
+    const anchor = currentAnchor();
+    const top = viewPosition();
+    const max = maxPosition();
+    post({
+      type: 'scroll',
+      top,
+      height: documentLength(),
+      viewport: viewLength(),
+      progress: max > 0 ? Math.min(1, top / max) : 0,
+      chapterId: anchor ? chapterIdOf(anchor.section) : null,
+      ratio: anchor ? anchor.ratio : 0,
+    });
+  }
+
   function clearScrollReportTimers() {
     if (scrollFrame !== null) { cancelAnimationFrame(scrollFrame); scrollFrame = null; }
     if (scrollSettleTimer !== null) { clearTimeout(scrollSettleTimer); scrollSettleTimer = null; }
