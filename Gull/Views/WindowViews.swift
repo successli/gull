@@ -108,7 +108,7 @@ private struct ReaderChrome: ViewModifier {
                                 .labelStyle(.titleAndIcon)
                         }
                         .tint(.orange)
-                        .help("Folio \(version) 已准备就绪")
+                        .help("Gull \(version) 已准备就绪")
                     }
                 }
 
@@ -173,7 +173,7 @@ private struct ReaderChrome: ViewModifier {
                     ReadingAppearanceButton(model: model)
                 }
             }
-            .navigationTitle(windowState?.showingHome == true ? "我的书架" : (model.title.isEmpty ? "Folio" : model.title))
+            .navigationTitle(windowState?.showingHome == true ? "我的书架" : (model.title.isEmpty ? "Gull" : model.title))
             .navigationSubtitle(windowState?.showingHome == true ? "" : (model.currentTocTitle ?? ""))
     }
 }
@@ -465,7 +465,7 @@ private struct WebServerToolbarButton: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                 } else if server.isRunning {
-                    Text("手机在局域网或 Tailscale 下打开以下地址即可阅读，进度自动同步到本机 Folio：")
+                    Text("手机在局域网或 Tailscale 下打开以下地址即可阅读，进度自动同步到本机 Gull：")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

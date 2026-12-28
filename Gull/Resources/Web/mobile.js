@@ -114,7 +114,7 @@ function reportClientError(context, detail = {}) {
     ...detail,
   };
   try {
-    console.error('[Folio]', context, entry);
+    console.error('[Gull]', context, entry);
     window.__folioDiagLogs = window.__folioDiagLogs || [];
     window.__folioDiagLogs.push(entry);
     if (window.__folioDiagLogs.length > 20) window.__folioDiagLogs.shift();
@@ -968,7 +968,7 @@ async function loadLibrary(silent = false) {
       if (state.offlineMap.size > 0) {
         showToast('暂无法连接服务端，已展示手机离线书库');
       } else {
-        showToast('连接 Folio 服务失败');
+        showToast('连接 Gull 服务失败');
       }
     }
   }
@@ -1267,7 +1267,7 @@ function renderShelfAll(books) {
       ? '没有匹配关键词的书籍。'
       : (state.isOfflineNetwork
         ? '当前离线且暂无已下载书籍，联网后即可浏览全部书库并离线保存。'
-        : '暂无书籍，请点击右上角「Z-Library 找书」或在 Mac 端 Folio 添加书库文件夹。');
+        : '暂无书籍，请点击右上角「Z-Library 找书」或在 Mac 端 Gull 添加书库文件夹。');
     if (!state.filter.trim() && !state.isOfflineNetwork) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -2732,7 +2732,7 @@ async function loadZLibStatus() {
     renderZLibDirectories();
     if (!zlib.available) {
       setZLibQuota('不可用', true);
-      showZLibError(`服务端未安装 zlib 命令行工具，请先在运行 Folio 的 Mac 上安装 zlib CLI${data.cliPath ? `（配置路径：${data.cliPath}）` : ''}。`);
+      showZLibError(`服务端暂不可用，请检查运行 Gull 的 Mac 配置${data.cliPath ? `（${data.cliPath}）` : ''}。`);
     }
   } catch (err) {
     zlib.available = false;

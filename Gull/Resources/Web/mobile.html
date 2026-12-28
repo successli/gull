@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="Folio">
+  <meta name="apple-mobile-web-app-title" content="Gull">
   <meta name="theme-color" content="#ffffff" id="theme-color-meta">
   <meta name="color-scheme" content="light dark">
   <link rel="manifest" href="/manifest.webmanifest">
@@ -17,7 +17,7 @@
       document.querySelector('meta[name="color-scheme"]').content = savedScheme || "light dark";
     } catch (e) {}
   </script>
-  <title>Folio</title>
+  <title>Gull</title>
   <link rel="stylesheet" href="/mobile.css">
 </head>
 <body>
@@ -27,7 +27,7 @@
       <div class="sidebar-top">
         <button id="desktop-sidebar-home-btn" class="sidebar-home-btn" type="button" title="返回书架首页" aria-label="返回书架首页">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>
-          <span>Folio</span>
+          <span>Gull</span>
         </button>
         <div class="bar-right">
           <button id="desktop-zlib-btn" class="icon-btn small" type="button" title="Z-Library 找书" aria-label="Z-Library 找书">
@@ -67,7 +67,7 @@
             <span>首页</span>
           </button>
           <div class="title-stack">
-            <span id="reader-book-title" class="book-heading">Folio</span>
+            <span id="reader-book-title" class="book-heading">Gull</span>
             <span id="reader-chapter-title" class="chapter-subheading"></span>
           </div>
         </div>
@@ -97,11 +97,11 @@
       </header>
 
       <!-- 书架首页：未打开具体书籍时显示（手机端主入口，一眼看到继续阅读、最近阅读与已下载） -->
-      <section id="home-view" class="home-view" aria-label="Folio 书架">
+      <section id="home-view" class="home-view" aria-label="Gull 书架">
         <div class="home-header">
           <div class="home-title-row">
             <div class="home-brand">
-              <h1 class="home-title">Folio</h1>
+              <h1 class="home-title">Gull</h1>
               <span id="network-pill" class="network-pill" hidden>离线</span>
             </div>
             <div class="home-header-actions">
@@ -202,7 +202,7 @@
         <div id="pdf-stage" class="pdf-stage" hidden>
           <div class="pdf-card">
             <p id="pdf-title" class="pdf-title"></p>
-            <p class="pdf-hint">手机端建议点击下方按钮在 Safari 原生 PDF 阅读器中打开，支持双指缩放与原生目录；也可离线保存到本机 Folio。</p>
+            <p class="pdf-hint">手机端建议点击下方按钮在 Safari 原生 PDF 阅读器中打开，支持双指缩放与原生目录；也可离线保存到本机 Gull。</p>
             <div class="pdf-actions">
               <a id="pdf-open-link" class="primary-btn" target="_blank" rel="noopener">打开原生 PDF</a>
               <button id="pdf-offline-btn" class="ghost-btn" type="button">下载到手机离线</button>
@@ -259,7 +259,7 @@
         <div class="sidebar-top">
           <button id="mobile-sidebar-home-btn" class="sidebar-home-btn" type="button" title="返回书架首页" aria-label="返回书架首页">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>
-            <span>Folio</span>
+            <span>Gull</span>
           </button>
           <div class="bar-right">
             <button id="mobile-zlib-btn" class="icon-btn small" type="button" title="Z-Library 找书" aria-label="Z-Library 找书">

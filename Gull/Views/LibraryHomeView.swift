@@ -496,7 +496,7 @@ struct LibraryHomeView: View {
                 .foregroundStyle(Color.accentColor.opacity(0.8))
 
             VStack(spacing: 6) {
-                Text("欢迎来到 Folio 书架")
+                Text("欢迎来到 Gull 书架")
                     .font(.title2.weight(.semibold))
                 Text("导入 EPUB、Kindle 或 PDF 电子书，随时轻松静心阅读。\n也可以直接将电子书文件或文件夹拖到这里。")
                     .font(.callout)

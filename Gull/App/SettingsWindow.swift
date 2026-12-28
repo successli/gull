@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Folio 设置窗口：外观与简洁阅读主题优先展示，高阶网络工具默认折叠，保持界面零压迫感。
+/// Gull 设置窗口：外观与简洁阅读主题优先展示，高阶网络工具默认折叠，保持界面零压迫感。
 final class SettingsWindowController: NSWindowController {
     static let shared = SettingsWindowController()
 
@@ -162,7 +162,7 @@ private struct SettingsView: View {
                 Text("找书引擎")
                     .foregroundStyle(.secondary)
                     .frame(width: 70, alignment: .leading)
-                Text("Folio 原生内置（无需外部 CLI）")
+                Text("Gull 原生内置（无需外部 CLI）")
                     .font(.callout)
                 Spacer()
                 Button(isCheckingZLib ? "检测中…" : "检测连接") { Task { await checkZLib() } }

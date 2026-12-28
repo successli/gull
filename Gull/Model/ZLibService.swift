@@ -434,10 +434,10 @@ nonisolated enum ZLibHelpers {
         do {
             bundle = try JSONDecoder().decode(ZLibConfigBundle.self, from: data)
         } catch {
-            throw ZLibError.invalidOutput("配置包无法识别，请确认选择的是 .folio-zlib 配置文件")
+            throw ZLibError.invalidOutput("配置包无法识别，请确认选择的是 .gull-zlib 配置文件")
         }
         guard bundle.version == ZLibConfigBundle.currentVersion else {
-            throw ZLibError.invalidOutput("配置包版本（\(bundle.version)）与当前 Folio 不兼容，请升级 Folio 后重新导入")
+            throw ZLibError.invalidOutput("配置包版本（\(bundle.version)）与当前 Gull 不兼容，请升级 Gull 后重新导入")
         }
 
         let allowedNames = Set(ZLibConfigBundle.allowedFileNames)
@@ -670,7 +670,7 @@ final class ZLibService {
         domain = (savedDomain?.isEmpty == false ? savedDomain! : ZLibraryConstants.defaultDomain)
         customMirrors = defaults.stringArray(forKey: Self.customMirrorsDefaultsKey) ?? []
 
-        // 优先加载 Folio 原生凭证；缺失时自动平滑迁移旧 `~/.config/zlib/session.json`，三台电脑零重登
+        // 优先加载 Gull 原生凭证；缺失时自动平滑迁移旧 `~/.config/zlib/session.json`，三台电脑零重登
         if let stored = ZLibraryCredentialsStore.load(), let loaded = stored.session, loaded.isValid {
             self.session = loaded
             self.domain = ZLibraryDomainPolicy.normalizeDomain(loaded.domain)
@@ -1000,7 +1000,7 @@ final class ZLibService {
 
     // MARK: 家人零终端配置包（兼容原生会话与旧版配置包）
 
-    /// 导出 `.folio-zlib` 配置包：把当前有效会话打包为标准 JSON，可选附带代理地址。
+    /// 导出 `.gull-zlib` 配置包：把当前有效会话打包为标准 JSON，可选附带代理地址。
     func exportConfigBundleData(includeProxy: Bool) throws -> Data {
         let activeSession = session ?? ZLibraryCredentialsStore.load()?.session
         if let activeSession, activeSession.isValid {
@@ -1027,16 +1027,16 @@ final class ZLibService {
         )
     }
 
-    /// 导入 `.folio-zlib` 配置包：直接写入 Folio 原生凭证库（0600），同时兼容旧版配置包。
+    /// 导入 `.gull-zlib` 配置包：直接写入 Gull 原生凭证库（0600），同时兼容旧版配置包。
     func importConfigBundleData(_ data: Data, applyProxy: Bool = true) throws -> [String] {
         let bundle: ZLibConfigBundle
         do {
             bundle = try JSONDecoder().decode(ZLibConfigBundle.self, from: data)
         } catch {
-            throw ZLibError.invalidOutput("配置包无法识别，请确认选择的是 .folio-zlib 配置文件")
+            throw ZLibError.invalidOutput("配置包无法识别，请确认选择的是 .gull-zlib 配置文件")
         }
         guard bundle.version == ZLibConfigBundle.currentVersion else {
-            throw ZLibError.invalidOutput("配置包版本（\(bundle.version)）与当前 Folio 不兼容")
+            throw ZLibError.invalidOutput("配置包版本（\(bundle.version)）与当前 Gull 不兼容")
         }
         let allowed = Set(ZLibConfigBundle.allowedFileNames)
         let validFiles = bundle.files.filter { allowed.contains($0.key) && !$0.value.isEmpty }

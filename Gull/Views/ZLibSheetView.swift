@@ -270,7 +270,7 @@ struct ZLibSheetView: View {
                 ContentUnavailableView {
                     Label("搜索并下载电子书", systemImage: "book")
                 } description: {
-                    Text("输入书名或作者开始搜索，下载后将自动加入 Folio 书库。")
+                    Text("输入书名或作者开始搜索，下载后将自动加入 Gull 书库。")
                 }
             } else if books.isEmpty {
                 ContentUnavailableView {
@@ -744,7 +744,7 @@ private struct ZLibBookDetailSheet: View {
                     }
                 }
                 if let detail, detail.isSupportedByGull == false {
-                    Text("该格式暂不支持在 Folio 内直接阅读，但可以下载后用其他应用打开。")
+                    Text("该格式暂不支持在 Gull 内直接阅读，但可以下载后用其他应用打开。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1065,7 +1065,7 @@ extension ZLibraryMirrorStatus {
 // MARK: - 文件面板辅助（复用于找书向导与设置页）
 
 enum ZLibConfigPanelHelper {
-    /// 弹出保存面板导出 `.folio-zlib` 配置包，返回结果提示（是否成功, 文案）；用户取消时为 nil
+    /// 弹出保存面板导出 `.gull-zlib` 配置包，返回结果提示（是否成功, 文案）；用户取消时为 nil
     static func exportBundle(includeProxy: Bool) -> (ok: Bool, message: String)? {
         let data: Data
         do {
@@ -1076,7 +1076,7 @@ enum ZLibConfigPanelHelper {
         let panel = NSSavePanel()
         panel.title = "导出 Z-Library 找书配置包"
         panel.message = "配置包包含当前登录凭证，仅通过隔空投送发给家人电脑导入，用完建议删除。"
-        panel.nameFieldStringValue = "Folio-ZLib-Config.folio-zlib"
+        panel.nameFieldStringValue = "Gull-ZLib-Config.gull-zlib"
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         do {
@@ -1088,15 +1088,16 @@ enum ZLibConfigPanelHelper {
         }
     }
 
-    /// 弹出打开面板导入 `.folio-zlib` 或 `.json` 配置包
+    /// 弹出打开面板导入 `.gull-zlib`、`.folio-zlib` 或 `.json` 配置包
     static func importBundle() -> (ok: Bool, message: String)? {
         let panel = NSOpenPanel()
         panel.title = "导入 Z-Library 找书配置包"
-        panel.message = "选择从已配置好的电脑导出的 Folio-ZLib-Config.folio-zlib 文件"
+        panel.message = "选择从已配置好的电脑导出的 Gull-ZLib-Config.gull-zlib 文件"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [
+            UTType(filenameExtension: "gull-zlib") ?? .data,
             UTType(filenameExtension: "folio-zlib") ?? .data,
             .json,
         ]

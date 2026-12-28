@@ -13,7 +13,7 @@ final class AboutWindowController: NSWindowController {
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered, defer: true
         )
-        window.title = "关于 Folio"
+        window.title = "关于 Gull"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
@@ -66,7 +66,7 @@ private struct AboutView: View {
                 .resizable()
                 .frame(width: 96, height: 96)
                 .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
-            Text("Folio")
+            Text("Gull")
                 .font(.system(size: 26, weight: .semibold, design: .rounded))
                 .padding(.top, 4)
             Text("版本 \(Self.version)")

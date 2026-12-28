@@ -326,7 +326,7 @@ final class WebServer {
 
     private func logDiagnostic(_ level: String, _ message: String) {
         let ts = Self.logDateFormatter.string(from: Date())
-        let line = "[\(ts)] [FolioWeb] [\(level)] \(Self.sanitizeLogText(message, maxLen: 600))\n"
+        let line = "[\(ts)] [GullWeb] [\(level)] \(Self.sanitizeLogText(message, maxLen: 600))\n"
         if let data = line.data(using: .utf8) {
             try? FileHandle.standardError.write(contentsOf: data)
         }
@@ -379,7 +379,7 @@ final class WebServer {
         if (req.method == "GET" || req.method == "HEAD") && path == "/api/health" {
             return maybeHead(jsonResponse([
                 "ok": true,
-                "app": "Folio",
+                "app": "Gull",
                 "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.4.3",
                 "booksCount": libraryStore.books.count,
                 "port": Int(activePort),
@@ -571,7 +571,7 @@ final class WebServer {
         return jsonResponse([
             "ok": true,
             "available": true,
-            "cliPath": "Folio 原生内置引擎",
+            "cliPath": "Gull 原生内置引擎",
             "signedIn": service.isSignedIn,
             "domain": service.domain,
             "proxy": service.effectiveProxyDisplay(),

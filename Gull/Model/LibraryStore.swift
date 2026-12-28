@@ -142,19 +142,19 @@ final class LibraryStore {
         return result
     }
 
-    /// 获取或创建默认托管书库目录（已有挂载书库时优先复首个根目录，否则自动建 `~/Documents/Folio 书库`）。
+    /// 获取或创建默认托管书库目录（已有挂载书库时优先复首个根目录，否则自动建 `~/Documents/Gull 书库`）。
     func ensureDefaultLibraryDirectory() -> URL? {
         if let first = folders.first {
             let url = URL(fileURLWithPath: first.path, isDirectory: true)
             if FileManager.default.fileExists(atPath: url.path) { return url }
         }
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
-        let target = docs.appendingPathComponent("Folio 书库", isDirectory: true)
+        let target = docs.appendingPathComponent("Gull 书库", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
             return target
         } catch {
-            NSLog("Folio: failed to create default library folder: \(error)")
+            NSLog("Gull: failed to create default library folder: \(error)")
             return nil
         }
     }
@@ -229,7 +229,7 @@ final class LibraryStore {
                     try fm.copyItem(at: sourceStd, to: target)
                     copied.append(target.path)
                 } catch {
-                    NSLog("Folio: import book failed for \(source.lastPathComponent): \(error)")
+                    NSLog("Gull: import book failed for \(source.lastPathComponent): \(error)")
                 }
             }
             return copied
@@ -267,7 +267,7 @@ final class LibraryStore {
             }
             return newDir.path
         } catch {
-            NSLog("Folio: create category failed: \(error)")
+            NSLog("Gull: create category failed: \(error)")
             return nil
         }
     }
@@ -284,7 +284,7 @@ final class LibraryStore {
         do {
             try FileManager.default.moveItem(at: sourceURL, to: destURL)
         } catch {
-            NSLog("Folio: move book failed: \(error)")
+            NSLog("Gull: move book failed: \(error)")
             return false
         }
 
@@ -323,7 +323,7 @@ final class LibraryStore {
             await refreshAll()
             return true
         } catch {
-            NSLog("Folio: trash book failed: \(error)")
+            NSLog("Gull: trash book failed: \(error)")
             return false
         }
     }

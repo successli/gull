@@ -33,8 +33,8 @@ enum MainMenu {
     }
 
     private static func appMenu() -> NSMenu {
-        let menu = NSMenu(title: "Folio")
-        menu.addItem(item("关于 Folio", #selector(AboutWindowController.show(_:)), target: AboutWindowController.shared))
+        let menu = NSMenu(title: "Gull")
+        menu.addItem(item("关于 Gull", #selector(AboutWindowController.show(_:)), target: AboutWindowController.shared))
         menu.addItem(item("检查更新…", #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
                           target: AppUpdater.shared.menuTarget))
         menu.addItem(.separator())
@@ -46,11 +46,11 @@ enum MainMenu {
         NSApp.servicesMenu = services.submenu
         menu.addItem(services)
         menu.addItem(.separator())
-        menu.addItem(item("隐藏 Folio", #selector(NSApplication.hide(_:)), "h"))
+        menu.addItem(item("隐藏 Gull", #selector(NSApplication.hide(_:)), "h"))
         menu.addItem(item("隐藏其他", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
         menu.addItem(item("全部显示", #selector(NSApplication.unhideAllApplications(_:))))
         menu.addItem(.separator())
-        menu.addItem(item("退出 Folio", #selector(NSApplication.terminate(_:)), "q"))
+        menu.addItem(item("退出 Gull", #selector(NSApplication.terminate(_:)), "q"))
         return menu
     }
 
