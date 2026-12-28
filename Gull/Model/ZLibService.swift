@@ -177,8 +177,7 @@ nonisolated struct ZLibConfigBundle: Codable, Equatable, Sendable {
 
 /// 「检测连接」的健康状态，附带大白话说明，供界面直接展示。
 nonisolated enum ZLibHealthStatus: Equatable, Sendable {
-    case ready(profile: ZLibProfile, cliPath: String, isBundled: Bool)
-    case cliMissing
+    case ready(profile: ZLibProfile, domain: String)
     case notLoggedIn(message: String)
     case networkIssue(message: String)
     case failed(message: String)
@@ -192,17 +191,16 @@ nonisolated enum ZLibHealthStatus: Equatable, Sendable {
     var title: String {
         switch self {
         case .ready: "连接正常"
-        case .cliMissing: "未安装找书引擎"
         case .notLoggedIn: "尚未登录"
         case .networkIssue: "网络未连通"
         case .failed: "检测失败"
         }
     }
 
-    /// 状态携带的技术性原因，ready 与 cliMissing 没有附加信息
+    /// 状态携带的技术性原因
     var message: String? {
         switch self {
-        case .ready, .cliMissing: nil
+        case .ready: nil
         case let .notLoggedIn(message), let .networkIssue(message), let .failed(message): message
         }
     }
@@ -210,16 +208,14 @@ nonisolated enum ZLibHealthStatus: Equatable, Sendable {
     /// 大白话诊断结论与下一步建议
     var advice: String {
         switch self {
-        case let .ready(profile, _, _):
-            "连接正常，可以直接搜书下载。今日剩余 \(profile.remaining) / \(profile.total) 本。"
-        case .cliMissing:
-            "这台电脑还没有找书引擎（zlib）。请用「方案三」导入 zlib 程序，或安装内置引擎的 Folio 版本。"
+        case let .ready(profile, domain):
+            "连接正常（\(domain)），可以直接搜书下载。今日剩余 \(profile.remaining) / \(profile.total) 本。"
         case .notLoggedIn:
-            "还没登录 Z-Library。导入家人分享的配置包，或在「方案二」输入账号密码登录即可。"
+            "还没登录 Z-Library。导入家人分享的配置包，或在下方输入账号密码／导入浏览器 Cookie 登录即可。"
         case .networkIssue:
-            "连不上 Z-Library，多半是网络或代理问题。先确认电脑能正常打开网页；需要代理的话，在下方「代理地址」填好后点「检测连接」重试。"
-        case .failed:
-            "找书引擎运行出错。可点「检测连接」重试；仍不行时，在「方案二」重新登录或导入配置包。"
+            "连不上 Z-Library，多半是网络或代理问题。先确认电脑代理已打开，或在下方填写代理地址、切换可用镜像域名后重试。"
+        case .failed(let detail):
+            detail.isEmpty ? "检测失败，请重试或切换其他镜像域名。" : detail
         }
     }
 }
@@ -612,18 +608,15 @@ private nonisolated final class ZLibProcessState: @unchecked Sendable {
 final class ZLibService {
     static let shared = ZLibService()
 
-    private static let defaultSearchPaths = [
-        NSHomeDirectory() + "/.local/bin/zlib",
-        "/opt/homebrew/bin/zlib",
-        "/usr/local/bin/zlib",
-    ]
+    private static let domainDefaultsKey = "zlibDomain"
+    private static let customMirrorsDefaultsKey = "zlibCustomMirrors"
 
-    /// App 包内置的 zlib 引擎路径（构建打包时嵌入，开箱即用）
+    /// 历史兼容：保留给既有单测检查打包辅助路径约定
     nonisolated static func bundledCLIPath(bundleURL: URL = Bundle.main.bundleURL) -> String {
         bundleURL.appendingPathComponent("Contents/Helpers/zlib").path
     }
 
-    /// zlib CLI 存放账号配置与会话的目录
+    /// 历史 `zlib` CLI 配置目录，用于首启自动平滑迁移已有登录态
     static var defaultConfigDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/zlib", isDirectory: true)
     }
@@ -632,45 +625,92 @@ final class ZLibService {
         didSet { defaults.set(cliPath, forKey: "zlibCLIPath") }
     }
     var proxyURL: String {
-        didSet { defaults.set(proxyURL, forKey: "zlibProxyURL") }
+        didSet {
+            defaults.set(proxyURL, forKey: "zlibProxyURL")
+            let proxy = manualProxy
+            let client = self.client
+            Task { await client.updateProxy(proxy) }
+        }
     }
     var downloadDirectory: String {
         didSet { defaults.set(downloadDirectory, forKey: "zlibDownloadDirectory") }
     }
+    var domain: String {
+        didSet {
+            let normalized = ZLibraryDomainPolicy.normalizeDomain(domain)
+            defaults.set(normalized, forKey: Self.domainDefaultsKey)
+        }
+    }
+
+    private(set) var session: ZLibrarySession?
+    private(set) var customMirrors: [String] = []
+
+    var isSignedIn: Bool { session?.isValid == true }
+    var isUsingNativeEngine: Bool { true }
+
+    var allKnownDomains: [String] {
+        var list = ZLibraryConstants.allowedDomainSuffixes.map { "https://\($0)" }
+        for mirror in customMirrors where !list.contains(mirror) {
+            list.append(mirror)
+        }
+        return list
+    }
 
     private let defaults: UserDefaults
     private let fileManager = FileManager.default
+    @ObservationIgnored private let client = ZLibraryClient()
+    @ObservationIgnored private var recentNativeBooks: [String: ZLibraryBook] = [:]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         cliPath = defaults.string(forKey: "zlibCLIPath") ?? ""
         proxyURL = defaults.string(forKey: "zlibProxyURL") ?? ""
         downloadDirectory = defaults.string(forKey: "zlibDownloadDirectory") ?? ""
-    }
+        let savedDomain = defaults.string(forKey: Self.domainDefaultsKey)
+        domain = (savedDomain?.isEmpty == false ? savedDomain! : ZLibraryConstants.defaultDomain)
+        customMirrors = defaults.stringArray(forKey: Self.customMirrorsDefaultsKey) ?? []
 
-    // MARK: CLI 与代理
-
-    /// 返回首个可执行的 zlib 路径
-    func resolvedCLIPath() -> String? {
-        candidateCLIPaths().first { fileManager.isExecutableFile(atPath: $0) }
-    }
-
-    private func candidateCLIPaths() -> [String] {
-        var paths: [String] = []
-        let custom = cliPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !custom.isEmpty {
-            paths.append((custom as NSString).expandingTildeInPath)
+        // 优先加载 Folio 原生凭证；缺失时自动平滑迁移旧 `~/.config/zlib/session.json`，三台电脑零重登
+        if let stored = ZLibraryCredentialsStore.load(), let loaded = stored.session, loaded.isValid {
+            self.session = loaded
+            self.domain = ZLibraryDomainPolicy.normalizeDomain(loaded.domain)
+        } else if let migrated = Self.migrateLegacyCLISessionIfAvailable() {
+            self.session = migrated
+            self.domain = ZLibraryDomainPolicy.normalizeDomain(migrated.domain)
         }
-        // 顺序：用户自定义路径 → App 内置引擎 → 常见安装位置
-        paths.append(Self.bundledCLIPath())
-        paths += Self.defaultSearchPaths
-        return paths
+
+        let initialSession = self.session
+        let initialProxy = manualProxy
+        let client = self.client
+        Task {
+            await client.updateProxy(initialProxy)
+            await client.updateSession(initialSession)
+        }
     }
 
-    /// 当前是否正在使用 App 内置的 zlib 引擎
-    var isUsingBundledCLI: Bool {
-        resolvedCLIPath() == Self.bundledCLIPath()
+    /// 首次升级到纯 Swift 原生引擎时，自动从 `~/.config/zlib/session.json` 迁移已有登录会话。
+    private static func migrateLegacyCLISessionIfAvailable() -> ZLibrarySession? {
+        let legacyURL = defaultConfigDirectory.appendingPathComponent("session.json")
+        guard let data = try? Data(contentsOf: legacyURL),
+              let raw = try? JSONDecoder().decode(ZLibrarySession.self, from: data),
+              raw.isValid
+        else { return nil }
+        let normalized = ZLibrarySession(
+            domain: ZLibraryDomainPolicy.normalizeDomain(raw.domain),
+            cookies: raw.cookies
+        )
+        let stored = ZLibraryStoredCredentials(email: "", password: "", session: normalized)
+        _ = ZLibraryCredentialsStore.save(stored)
+        return normalized
     }
+
+    /// 每次网络调用前同步最新代理与会话到 actor，杜绝启动竞态。
+    private func syncClientState() async {
+        await client.updateProxy(manualProxy)
+        await client.updateSession(session)
+    }
+
+    // MARK: 代理与域名
 
     private var manualProxy: String? {
         let trimmed = proxyURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -695,23 +735,42 @@ final class ZLibService {
 
     /// 封面等图片请求用的会话，手动代理时走独立 ephemeral 配置，否则复用共享会话
     func imageSession() -> URLSession {
-        guard let manualProxy else { return URLSession.shared }
-        var candidate = manualProxy
-        if let range = candidate.range(of: "://") { candidate = String(candidate[range.upperBound...]) }
-        if let slash = candidate.firstIndex(of: "/") { candidate = String(candidate[..<slash]) }
-        let parts = candidate.split(separator: ":", maxSplits: 1).map(String.init)
-        guard let host = parts.first, !host.isEmpty else { return URLSession.shared }
-        let port = parts.count > 1 ? Int(parts[1]) ?? 80 : 80
+        guard let proxyDict = ZLibraryClient.proxyDictionary(for: manualProxy) else {
+            return URLSession.shared
+        }
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.connectionProxyDictionary = [
-            kCFNetworkProxiesHTTPEnable as String: 1,
-            kCFNetworkProxiesHTTPProxy as String: host,
-            kCFNetworkProxiesHTTPPort as String: port,
-            kCFNetworkProxiesHTTPSEnable as String: 1,
-            kCFNetworkProxiesHTTPSProxy as String: host,
-            kCFNetworkProxiesHTTPSPort as String: port,
-        ] as [String: Any]
+        configuration.connectionProxyDictionary = proxyDict
         return URLSession(configuration: configuration)
+    }
+
+    /// 保存并应用选定的镜像域名；若当前已登录则同步更新会话域名。
+    func setAndSaveDomain(_ rawDomain: String) {
+        let normalized = ZLibraryDomainPolicy.normalizeDomain(rawDomain)
+        guard !normalized.isEmpty else { return }
+        domain = normalized
+        if !ZLibraryConstants.allowedDomainSuffixes.map({ "https://\($0)" }).contains(normalized),
+           !customMirrors.contains(normalized)
+        {
+            customMirrors.append(normalized)
+            defaults.set(customMirrors, forKey: Self.customMirrorsDefaultsKey)
+        }
+        if var current = session, current.isValid {
+            current.domain = normalized
+            persistSession(current)
+        }
+    }
+
+    private func persistSession(_ newSession: ZLibrarySession, email: String = "") {
+        var normalized = newSession
+        normalized.domain = ZLibraryDomainPolicy.normalizeDomain(newSession.domain)
+        session = normalized
+        domain = normalized.domain
+        let existingEmail = email.isEmpty ? (ZLibraryCredentialsStore.load()?.email ?? "") : email
+        // 只持久化会话 Cookie，不落盘明文密码
+        let stored = ZLibraryStoredCredentials(email: existingEmail, password: "", session: normalized)
+        _ = ZLibraryCredentialsStore.save(stored)
+        let client = self.client
+        Task { await client.updateSession(normalized) }
     }
 
     // MARK: 下载目录
@@ -765,140 +824,237 @@ final class ZLibService {
         return fileManager.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
-    // MARK: 子进程执行
-
-    nonisolated private static func runProcess(cliPath: String, arguments: [String], environment: [String: String], timeout: TimeInterval) async throws -> ZLibProcessOutput {
-        try await Task.detached(priority: .userInitiated) {
-            let queue = DispatchQueue.global(qos: .userInitiated)
-            let group = DispatchGroup()
-            let state = ZLibProcessState()
-
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: cliPath)
-            process.arguments = arguments
-            process.environment = environment
-            let stdoutPipe = Pipe()
-            let stderrPipe = Pipe()
-            process.standardOutput = stdoutPipe
-            process.standardError = stderrPipe
-
-            do {
-                try process.run()
-            } catch {
-                throw ZLibError.commandFailed(exitCode: 127, message: "无法启动 zlib：\(error.localizedDescription)")
-            }
-
-            // 两个管道并发读完，避免任一管道写满缓冲区导致子进程阻塞
-            group.enter()
-            queue.async {
-                state.setStdout(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
-                group.leave()
-            }
-            group.enter()
-            queue.async {
-                state.setStderr(stderrPipe.fileHandleForReading.readDataToEndOfFile())
-                group.leave()
-            }
-
-            // 等待进程结束或超时，二者只会有一个生效
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                group.notify(queue: queue) {
-                    guard state.claimFinish() else { return }
-                    continuation.resume()
-                }
-                queue.asyncAfter(deadline: .now() + timeout) {
-                    guard state.claimTimeout() else { return }
-                    if process.isRunning { process.terminate() }
-                    // 兜底：SIGTERM 被忽略时强制结束
-                    queue.asyncAfter(deadline: .now() + 5) {
-                        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-                    }
-                    continuation.resume()
-                }
-            }
-            // 确保两个读任务与进程都已收尾，再读取输出
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                group.notify(queue: queue) { continuation.resume() }
-            }
-            process.waitUntilExit()
-
-            if state.isTimedOut { throw ZLibError.timeout }
-            let data = state.snapshot
-            return ZLibProcessOutput(exitCode: process.terminationStatus, stdout: data?.stdout ?? Data(), stderr: data?.stderr ?? Data())
-        }.value
-    }
-
-    private func makeEnvironment() -> [String: String] {
-        ZLibHelpers.buildEnvironment(
-            base: ProcessInfo.processInfo.environment,
-            customProxy: proxyURL,
-            systemProxy: detectedSystemProxy
-        )
-    }
-
-    private func run(_ arguments: [String], timeout: TimeInterval) async throws -> ZLibProcessOutput {
-        guard let cliPath = resolvedCLIPath() else {
-            throw ZLibError.cliNotFound(searched: candidateCLIPaths())
-        }
-        return try await Self.runProcess(cliPath: cliPath, arguments: arguments, environment: makeEnvironment(), timeout: timeout)
-    }
-
-    /// 目录内所有条目的修改时间快照
-    private func snapshotDirectory(_ directory: String) -> [String: Date] {
-        guard let names = try? fileManager.contentsOfDirectory(atPath: directory) else { return [:] }
-        var snapshot: [String: Date] = [:]
-        for name in names {
-            let attributes = try? fileManager.attributesOfItem(atPath: (directory as NSString).appendingPathComponent(name))
-            snapshot[name] = attributes?[.modificationDate] as? Date
-        }
-        return snapshot
-    }
-
-    // MARK: 对外操作
+    // MARK: 原生 EAPI 对外操作
 
     /// 查询当日下载额度
     func checkProfile() async throws -> ZLibProfile {
-        let output = try await run(["profile"], timeout: 25)
-        let stdout = String(data: output.stdout, encoding: .utf8) ?? ""
-        let stderr = String(data: output.stderr, encoding: .utf8) ?? ""
-        if output.exitCode != 0 {
-            throw ZLibHelpers.classifyFailure(exitCode: output.exitCode, stdout: stdout, stderr: stderr)
-        }
-        let cleaned = ZLibHelpers.stripANSI(stdout).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let profile = ZLibHelpers.parseProfile(output: stdout) else {
-            throw ZLibError.invalidOutput(String(cleaned.prefix(300)))
-        }
-        return profile
+        await syncClientState()
+        let profile = try await client.fetchProfile()
+        return ZLibProfile(used: profile.downloadsToday, total: profile.downloadsLimit, remaining: profile.remaining)
     }
 
-    /// 搜索书籍
+    /// 搜索书籍（纯 Swift EAPI，结果同时缓存原生模型供详情与下载复用）
     func search(query: String, page: Int = 1, count: Int = 20, format: ZLibFormatFilter = .all) async throws -> ZLibSearchResponse {
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else {
             throw ZLibError.invalidQuery
         }
-        let arguments = ZLibHelpers.buildSearchArguments(query: query, page: page, count: count, format: format)
-        let output = try await run(arguments, timeout: 30)
-        if output.exitCode != 0 {
-            throw failure(output)
+        await syncClientState()
+        let options = ZLibrarySearchOptions(
+            query: keyword,
+            page: max(1, page),
+            limit: min(ZLibraryConstants.maxSearchLimit, max(1, count)),
+            extensions: format.cliExtension.map { [$0] } ?? []
+        )
+        let result = try await client.search(options)
+        if recentNativeBooks.count > 300 {
+            recentNativeBooks.removeAll(keepingCapacity: true)
         }
-        return try ZLibHelpers.decodeSearchResponse(from: output.stdout)
+        for native in result.books {
+            recentNativeBooks[native.id] = native
+        }
+        let mapped = result.books.map(Self.convertToZLibBook)
+        return ZLibSearchResponse(books: mapped, page: result.currentPage, totalPages: result.totalPages)
     }
 
-    /// 下载书籍到指定目录，返回新文件路径；无法定位新文件时返回 nil
-    func download(book: ZLibBook, to directory: String) async throws -> String? {
+    /// 拉取单本书的完整详情（出版社、页数、ISBN、完整简介等）
+    func fetchBookDetail(id: String, hash: String) async throws -> ZLibraryBook {
+        await syncClientState()
+        let detail = try await client.fetchBookDetail(id: id, hash: hash)
+        recentNativeBooks[detail.id] = detail
+        return detail
+    }
+
+    /// 拉取单本书的读者书评
+    func fetchComments(bookId: String) async throws -> ZLibraryCommentsResponse {
+        await syncClientState()
+        return try await client.fetchComments(bookID: bookId)
+    }
+
+    /// 流式下载书籍到指定目录，支持实时字节进度回调，下载完成后自动刷新书库。
+    func download(
+        book: ZLibBook,
+        to directory: String,
+        onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
+    ) async throws -> String? {
         guard isDirectory(directory) else {
             throw ZLibError.downloadDirectoryUnavailable(directory)
         }
-        let before = snapshotDirectory(directory)
-        let arguments = ZLibHelpers.buildDownloadArguments(bookId: book.id, directory: directory)
-        let output = try await run(arguments, timeout: 180)
-        if output.exitCode != 0 {
-            throw failure(output)
+        await syncClientState()
+
+        let nativeBook: ZLibraryBook
+        if let cached = recentNativeBooks[book.id] {
+            nativeBook = cached
+        } else {
+            let hash = (book.hash ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let dl = (book.downloadURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !hash.isEmpty || !dl.isEmpty else {
+                throw ZLibraryError.downloadFailed("缺少书籍校验信息，请重新搜索后再下载。")
+            }
+            nativeBook = ZLibraryBook(
+                id: book.id,
+                hash: hash,
+                title: book.name,
+                fileExtension: book.fileExtension ?? "",
+                dl: dl
+            )
         }
-        let newFile = ZLibHelpers.detectNewBookFile(before: before, after: snapshotDirectory(directory), directory: directory)
+
+        let destination = try await client.downloadBook(
+            nativeBook,
+            to: URL(fileURLWithPath: directory, isDirectory: true),
+            onProgress: { received, expected in
+                onProgress?(received, expected)
+            }
+        )
         await refreshLibrary(around: directory)
-        return newFile
+        return destination.path
     }
+
+    /// 账号密码登录 Z-Library（纯 Swift EAPI）；报错自动脱敏密码。
+    func login(email: String, password: String, domain: String? = nil) async throws {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedEmail.isEmpty, !password.isEmpty else {
+            throw ZLibError.commandFailed(exitCode: 1, message: "请输入 Z-Library 的账号邮箱与密码")
+        }
+        let targetDomain: String
+        let trimmedDomain = (domain ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedDomain.isEmpty {
+            targetDomain = ZLibraryDomainPolicy.normalizeDomain(trimmedDomain)
+        } else {
+            targetDomain = ZLibraryDomainPolicy.normalizeDomain(self.domain)
+        }
+        await client.updateProxy(manualProxy)
+        do {
+            let newSession = try await client.login(domain: targetDomain, email: trimmedEmail, password: password)
+            persistSession(newSession, email: trimmedEmail)
+        } catch {
+            let sanitized = ZLibHelpers.sanitizeSensitiveText(error.localizedDescription, secrets: [password])
+            throw ZLibraryError.loginFailed(sanitized)
+        }
+    }
+
+    /// 导入浏览器 Netscape 格式 Cookie 文件并立即校验额度。
+    func importCookieFile(at url: URL, domain: String? = nil) async throws -> ZLibProfile {
+        let trimmedDomain = (domain ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetDomain = trimmedDomain.isEmpty
+            ? ZLibraryDomainPolicy.normalizeDomain(self.domain)
+            : ZLibraryDomainPolicy.normalizeDomain(trimmedDomain)
+        let cookies = try ZLibraryCookieParser.parseNetscapeFile(at: url, targetDomain: targetDomain)
+        let candidate = ZLibrarySession(domain: targetDomain, cookies: cookies)
+        await client.updateProxy(manualProxy)
+        await client.updateSession(candidate)
+        do {
+            let profile = try await client.fetchProfile()
+            persistSession(candidate)
+            return ZLibProfile(used: profile.downloadsToday, total: profile.downloadsLimit, remaining: profile.remaining)
+        } catch {
+            await client.updateSession(session)
+            throw error
+        }
+    }
+
+    /// 探测镜像域名连通性（支持自动或手动代理）。
+    func probeMirror(_ rawDomain: String) async -> ZLibraryMirrorStatus {
+        await client.updateProxy(manualProxy)
+        return await client.probeMirror(rawDomain)
+    }
+
+    /// 退出当前登录并清除本地持久化凭证。
+    func logout() async {
+        session = nil
+        recentNativeBooks.removeAll()
+        await client.updateSession(nil)
+        _ = ZLibraryCredentialsStore.clear()
+    }
+
+    /// 一键连通性检测：未登录 / 正常 / 网络或代理异常 / 其他错误。
+    func diagnose() async -> ZLibHealthStatus {
+        guard isSignedIn else {
+            return .notLoggedIn(message: "尚未登录 Z-Library")
+        }
+        do {
+            let profile = try await checkProfile()
+            return .ready(profile: profile, domain: session?.domain ?? domain)
+        } catch let error as ZLibraryError {
+            switch error {
+            case .notLoggedIn, .sessionExpired:
+                return .notLoggedIn(message: error.localizedDescription)
+            case .botProtection:
+                return .networkIssue(message: error.localizedDescription)
+            default:
+                if ZLibHelpers.isNetworkFailureMessage(error.localizedDescription) {
+                    return .networkIssue(message: error.localizedDescription)
+                }
+                return .failed(message: error.localizedDescription)
+            }
+        } catch let urlError as URLError {
+            return .networkIssue(message: urlError.localizedDescription)
+        } catch {
+            if ZLibHelpers.isNetworkFailureMessage(error.localizedDescription) {
+                return .networkIssue(message: error.localizedDescription)
+            }
+            return .failed(message: error.localizedDescription)
+        }
+    }
+
+    // MARK: 家人零终端配置包（兼容原生会话与旧版配置包）
+
+    /// 导出 `.folio-zlib` 配置包：把当前有效会话打包为标准 JSON，可选附带代理地址。
+    func exportConfigBundleData(includeProxy: Bool) throws -> Data {
+        let activeSession = session ?? ZLibraryCredentialsStore.load()?.session
+        if let activeSession, activeSession.isValid {
+            let sessionEncoder = JSONEncoder()
+            sessionEncoder.outputFormatting = [.sortedKeys]
+            let sessionData = try sessionEncoder.encode(activeSession)
+            let sessionText = String(data: sessionData, encoding: .utf8) ?? ""
+            var bundle = ZLibConfigBundle(
+                version: ZLibConfigBundle.currentVersion,
+                exportedAt: ISO8601DateFormatter().string(from: Date()),
+                files: ["session.json": sessionText]
+            )
+            if includeProxy, let proxy = effectiveProxyURL() {
+                bundle.proxyURL = proxy
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            return try encoder.encode(bundle)
+        }
+        // 兜底：若原生尚无会话但旧 CLI 目录存在，仍允许导出
+        return try ZLibHelpers.exportConfigBundle(
+            from: Self.defaultConfigDirectory,
+            proxyURL: includeProxy ? effectiveProxyURL() : nil
+        )
+    }
+
+    /// 导入 `.folio-zlib` 配置包：直接写入 Folio 原生凭证库（0600），同时兼容旧版配置包。
+    func importConfigBundleData(_ data: Data, applyProxy: Bool = true) throws -> [String] {
+        let bundle: ZLibConfigBundle
+        do {
+            bundle = try JSONDecoder().decode(ZLibConfigBundle.self, from: data)
+        } catch {
+            throw ZLibError.invalidOutput("配置包无法识别，请确认选择的是 .folio-zlib 配置文件")
+        }
+        guard bundle.version == ZLibConfigBundle.currentVersion else {
+            throw ZLibError.invalidOutput("配置包版本（\(bundle.version)）与当前 Folio 不兼容")
+        }
+        let allowed = Set(ZLibConfigBundle.allowedFileNames)
+        let validFiles = bundle.files.filter { allowed.contains($0.key) && !$0.value.isEmpty }
+        guard let sessionJSON = validFiles["session.json"],
+              let importedSession = try? JSONDecoder().decode(ZLibrarySession.self, from: Data(sessionJSON.utf8)),
+              importedSession.isValid
+        else {
+            throw ZLibError.invalidOutput("配置包中缺少有效的 Z-Library 登录凭证（session.json）")
+        }
+
+        persistSession(importedSession)
+        if applyProxy, let importedProxy = bundle.proxyURL?.trimmingCharacters(in: .whitespacesAndNewlines), !importedProxy.isEmpty {
+            proxyURL = importedProxy
+        }
+        return validFiles.keys.sorted()
+    }
+
+    // MARK: 内部辅助
 
     /// 下载目录在书库某根目录内则刷新该根目录，否则加入书库
     private func refreshLibrary(around directory: String) async {
@@ -914,92 +1070,28 @@ final class ZLibService {
         }
     }
 
-    private func failure(_ output: ZLibProcessOutput) -> ZLibError {
-        ZLibHelpers.classifyFailure(
-            exitCode: output.exitCode,
-            stdout: String(data: output.stdout, encoding: .utf8) ?? "",
-            stderr: String(data: output.stderr, encoding: .utf8) ?? ""
+    private static func convertToZLibBook(_ native: ZLibraryBook) -> ZLibBook {
+        let authors = native.author
+            .split(whereSeparator: { $0 == "," || $0 == ";" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return ZLibBook(
+            id: native.id,
+            name: native.title,
+            hash: native.hash.isEmpty ? nil : native.hash,
+            isbn: native.isbn.isEmpty ? nil : native.isbn,
+            url: native.href.isEmpty ? nil : native.href,
+            cover: native.coverURL.isEmpty ? nil : native.coverURL,
+            authors: authors.isEmpty ? nil : authors,
+            publisher: native.publisher.isEmpty ? nil : native.publisher,
+            year: native.year.isEmpty ? nil : native.year,
+            language: native.language.isEmpty ? nil : native.language,
+            fileExtension: native.fileExtension.isEmpty ? nil : native.fileExtension,
+            size: native.filesizeString.isEmpty ? nil : native.filesizeString,
+            rating: native.interestScore.isEmpty ? nil : native.interestScore,
+            quality: native.qualityScore.isEmpty ? nil : native.qualityScore,
+            description: native.description.isEmpty ? nil : native.description,
+            downloadURL: native.dl.isEmpty ? nil : native.dl
         )
-    }
-
-    // MARK: 零终端配置
-
-    /// 把本机已登录的 zlib 配置打包；`includeProxy` 为 true 时附带当前生效的代理地址
-    func exportConfigBundleData(includeProxy: Bool) throws -> Data {
-        try ZLibHelpers.exportConfigBundle(
-            from: Self.defaultConfigDirectory,
-            proxyURL: includeProxy ? effectiveProxyURL() : nil
-        )
-    }
-
-    /// 导入配置包到本机 zlib 配置目录，返回导入的文件名；包内带代理地址且 `applyProxy` 时一并写入设置
-    func importConfigBundleData(_ data: Data, applyProxy: Bool = true) throws -> [String] {
-        let result = try ZLibHelpers.importConfigBundle(data, to: Self.defaultConfigDirectory)
-        if applyProxy, let importedProxy = result.proxyURL {
-            proxyURL = importedProxy
-        }
-        return result.importedFiles
-    }
-
-    /// 把用户选择的 zlib 可执行文件安装到 ~/.local/bin/zlib，返回安装后的路径。
-    /// 之前填过的自定义路径若已失效则清空，交回自动探测。
-    func installCLIFromFile(_ sourceURL: URL) throws -> String {
-        let destination = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/zlib")
-        let installedPath = try ZLibHelpers.installCLIBinary(from: sourceURL, to: destination)
-        let custom = cliPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !custom.isEmpty, !fileManager.isExecutableFile(atPath: (custom as NSString).expandingTildeInPath) {
-            cliPath = ""
-        }
-        return installedPath
-    }
-
-    /// 用账号密码登录 Z-Library；失败时遮住密码后再抛出，避免密码出现在报错里
-    func login(email: String, password: String, domain: String? = nil, useEAPI: Bool = false) async throws {
-        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedEmail.isEmpty, !password.isEmpty else {
-            throw ZLibError.commandFailed(exitCode: 1, message: "请输入 Z-Library 的账号邮箱与密码")
-        }
-        let arguments = ZLibHelpers.buildLoginArguments(email: trimmedEmail, password: password, domain: domain, useEAPI: useEAPI)
-        let output = try await run(arguments, timeout: 45)
-        guard output.exitCode != 0 else { return }
-        throw ZLibHelpers.classifyFailure(
-            exitCode: output.exitCode,
-            stdout: ZLibHelpers.sanitizeSensitiveText(String(data: output.stdout, encoding: .utf8) ?? "", secrets: [password]),
-            stderr: ZLibHelpers.sanitizeSensitiveText(String(data: output.stderr, encoding: .utf8) ?? "", secrets: [password])
-        )
-    }
-
-    /// 退出登录：先让 zlib 清除会话，再兜底删除 session.json；任一步失败都不阻断后续清理
-    func logout() async throws {
-        _ = try? await run(["logout"], timeout: 15)
-        let sessionFile = Self.defaultConfigDirectory.appendingPathComponent("session.json")
-        if fileManager.fileExists(atPath: sessionFile.path) {
-            try fileManager.removeItem(at: sessionFile)
-        }
-    }
-
-    /// 一键连通性检测：引擎 → 登录 → 网络，逐层给出大白话结论
-    func diagnose() async -> ZLibHealthStatus {
-        guard let cliPath = resolvedCLIPath() else { return .cliMissing }
-        do {
-            let profile = try await checkProfile()
-            return .ready(profile: profile, cliPath: cliPath, isBundled: cliPath == Self.bundledCLIPath())
-        } catch let error as ZLibError {
-            switch error {
-            case .notLoggedIn:
-                return .notLoggedIn(message: "zlib 尚未登录或登录已过期")
-            case .timeout:
-                return .networkIssue(message: "连接超时")
-            case let .commandFailed(_, message), let .invalidOutput(message):
-                if ZLibHelpers.isNetworkFailureMessage(message) {
-                    return .networkIssue(message: message)
-                }
-                return .failed(message: message)
-            case .cliNotFound, .invalidQuery, .downloadDirectoryUnavailable:
-                return .failed(message: error.localizedDescription)
-            }
-        } catch {
-            return .failed(message: error.localizedDescription)
-        }
     }
 }

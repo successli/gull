@@ -3,8 +3,8 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Z-Library 在线找书面板：搜书、筛选格式、选下载目录，下载后直接进书库阅读；
-/// 未安装引擎或未登录时直接切入全鼠标配置向导，不再要求打开终端。
+/// Z-Library 在线找书面板：搜书、筛选格式、选下载目录（带实时进度），下载后直接进书库阅读；
+/// 找书引擎为纯 Swift 原生内置，未登录时直接切入全鼠标配置向导，全程不要求打开终端。
 struct ZLibSheetView: View {
     /// 下载后点「立即阅读」的回调；不提供时直接切到书库内该书
     var onOpenDownloadedBook: ((String) -> Void)? = nil
@@ -23,7 +23,6 @@ struct ZLibSheetView: View {
     @State private var isSearching = false
     @State private var hasSearched = false
     @State private var errorMessage: String?
-    @State private var lastSearchError: ZLibError?
     @State private var profile: ZLibProfile?
     @State private var profileState: ProfileState = .loading
     @State private var downloadStates: [String: DownloadState] = [:]
@@ -32,21 +31,21 @@ struct ZLibSheetView: View {
     @State private var directories: [ZLibDirectoryOption] = []
     @State private var showsSetup = false
     @State private var healthStatus: ZLibHealthStatus?
+    /// 点击书行封面或标题后弹出的「书籍详情与读者书评」
+    @State private var selectedDetailBook: ZLibBook?
 
     private enum ProfileState { case loading, ready, failed }
 
-    fileprivate enum DownloadState {
+    /// expected 为 0 表示站点未返回总长度，此时只展示已接收字节
+    fileprivate enum DownloadState: Sendable {
         case idle
-        case downloading
+        case downloading(received: Int64, expected: Int64)
         case downloaded(String?)
         case failed(String)
     }
 
-    private var cliMissing: Bool { ZLibService.shared.resolvedCLIPath() == nil }
-
-    /// 没装引擎或明确未登录时，结果区必须停在配置向导
+    /// 明确未登录时，结果区必须停在配置向导
     private var requiresSetup: Bool {
-        if cliMissing { return true }
         if case .notLoggedIn = healthStatus { return true }
         return false
     }
@@ -82,6 +81,18 @@ struct ZLibSheetView: View {
         .onChange(of: library.folders) { _, _ in
             syncDirectories()
         }
+        .sheet(item: $selectedDetailBook) { book in
+            ZLibBookDetailSheet(
+                book: book,
+                state: Binding(
+                    get: { downloadStates[book.id] ?? .idle },
+                    set: { downloadStates[book.id] = $0 }
+                ),
+                download: { download(book) },
+                read: { read(book) },
+                reveal: { reveal(book) }
+            )
+        }
     }
 
     private func syncDirectories() {
@@ -99,11 +110,9 @@ struct ZLibSheetView: View {
             Label("在线找书 · Z-Library", systemImage: "icloud.and.arrow.down")
                 .font(.headline)
             quotaBadge
-            if !cliMissing {
-                Button(showsSetupView ? "返回找书" : "配置向导") { toggleSetup() }
-                    .buttonStyle(.bordered)
-                    .help(showsSetupView ? "回到搜书界面" : "可视化配置 Z-Library：导入配置包、账号登录、检测连接")
-            }
+            Button(showsSetupView ? "返回找书" : "配置向导") { toggleSetup() }
+                .buttonStyle(.bordered)
+                .help(showsSetupView ? "回到搜书界面" : "可视化配置 Z-Library：导入配置包、账号登录、切换站点")
             Spacer()
             Button("关闭") { dismiss() }
                 .controlSize(.small)
@@ -236,15 +245,7 @@ struct ZLibSheetView: View {
     @ViewBuilder
     private var results: some View {
         Group {
-            if cliMissing {
-                ContentUnavailableView {
-                    Label("未检测到 zlib CLI", systemImage: "terminal")
-                } description: {
-                    Text("Z-Library 功能依赖 zlib 命令行工具，请先安装并登录，或在设置中填写可执行文件路径（如 ~/.local/bin/zlib）。")
-                } actions: {
-                    Button("打开设置") { SettingsWindowController.shared.show(nil) }
-                }
-            } else if isSearching {
+            if isSearching {
                 ProgressView("正在搜索 Z-Library…")
             } else if let errorMessage {
                 VStack(spacing: 10) {
@@ -286,6 +287,7 @@ struct ZLibSheetView: View {
                                 state: downloadStates[book.id] ?? .idle,
                                 isExpanded: expandedDescriptions.contains(book.id),
                                 toggleExpanded: { toggleExpanded(book.id) },
+                                showDetail: { selectedDetailBook = book },
                                 download: { download(book) },
                                 read: { read(book) },
                                 reveal: { reveal(book) }
@@ -304,7 +306,7 @@ struct ZLibSheetView: View {
 
     private var statusBar: some View {
         HStack {
-            Text("引擎: \(cliStatusSummary) · 代理: \(zlib.effectiveProxyDisplay())")
+            Text("原生内置引擎 · 站点: \(zlib.domain) · 代理: \(zlib.effectiveProxyDisplay())")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -328,21 +330,15 @@ struct ZLibSheetView: View {
         .padding(.vertical, 10)
     }
 
-    private var cliStatusSummary: String {
-        if zlib.isUsingBundledCLI { return "内置已就绪" }
-        return zlib.resolvedCLIPath() ?? "未检测到"
-    }
-
     // MARK: 动作
 
     private func startSearch(page: Int) {
         let keyword = query.trimmingCharacters(in: .whitespaces)
-        guard !keyword.isEmpty, !cliMissing else { return }
+        guard !keyword.isEmpty else { return }
         searchTask?.cancel()
         searchTask = Task {
             isSearching = true
             errorMessage = nil
-            lastSearchError = nil
             do {
                 let response = try await ZLibService.shared.search(query: keyword, page: page, format: format)
                 guard !Task.isCancelled else { return }
@@ -351,18 +347,12 @@ struct ZLibSheetView: View {
                 totalPages = response.totalPages
                 hasSearched = true
             } catch is CancellationError {
-            } catch let zError as ZLibError {
-                guard !Task.isCancelled else { return }
-                lastSearchError = zError
-                errorMessage = zError.localizedDescription
-                if case .notLoggedIn = zError {
-                    healthStatus = .notLoggedIn(message: zError.localizedDescription)
-                }
-                hasSearched = true
             } catch {
                 guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
                 hasSearched = true
+                // 同步刷新健康状态：登录失效时结果区会自动切回配置向导
+                await refreshHealth()
             }
             if !Task.isCancelled { isSearching = false }
         }
@@ -373,7 +363,7 @@ struct ZLibSheetView: View {
         let status = await ZLibService.shared.diagnose()
         healthStatus = status
         switch status {
-        case let .ready(loadedProfile, _, _):
+        case let .ready(loadedProfile, _):
             profile = loadedProfile
             profileState = .ready
         default:
@@ -391,20 +381,32 @@ struct ZLibSheetView: View {
     }
 
     private func download(_ book: ZLibBook) {
-        downloadStates[book.id] = .downloading
+        let bookID = book.id
         let directory = selectedDirectory
-        Task {
+        downloadStates[bookID] = .downloading(received: 0, expected: 0)
+        let updateProgress: @MainActor (Int64, Int64) -> Void = { received, expected in
+            downloadStates[bookID] = .downloading(received: received, expected: expected)
+        }
+        Task { @MainActor in
             do {
-                let path = try await ZLibService.shared.download(book: book, to: directory)
-                downloadStates[book.id] = .downloaded(path)
+                let path = try await ZLibService.shared.download(book: book, to: directory) { received, expected in
+                    Task { @MainActor in
+                        updateProgress(received, expected)
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                downloadStates[bookID] = .downloaded(path)
                 await refreshHealth()
             } catch {
-                downloadStates[book.id] = .failed(error.localizedDescription)
+                guard !Task.isCancelled else { return }
+                downloadStates[bookID] = .failed(error.localizedDescription)
             }
         }
     }
 
     private func read(_ book: ZLibBook) {
+        // 先收起详情弹窗，再关闭找书面板，避免两层 sheet 同时关闭时残留
+        selectedDetailBook = nil
         guard case .downloaded(let path) = downloadStates[book.id] else { return }
         if let path, !path.isEmpty {
             if let onOpenDownloadedBook {
@@ -429,43 +431,59 @@ private struct ZLibBookRow: View {
     let state: ZLibSheetView.DownloadState
     let isExpanded: Bool
     let toggleExpanded: () -> Void
+    let showDetail: () -> Void
     let download: () -> Void
     let read: () -> Void
     let reveal: () -> Void
 
-    private var isDownloaded: Bool {
-        if case .downloaded = state { return true }
+    @State private var isTitleHovered = false
+
+    /// 未完成下载时不允许重复点击下载，避免同一本书并发下载
+    private var isDownloading: Bool {
+        if case .downloading = state { return true }
         return false
     }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            ZLibCoverView(urlString: book.cover)
-                .frame(width: 46, height: 64)
+            Button { showDetail() } label: {
+                ZLibCoverView(urlString: book.cover)
+            }
+            .buttonStyle(.plain)
+            .help("查看详情与读者书评")
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(book.name)
-                    .font(.headline)
-                    .lineLimit(2)
+                Button { showDetail() } label: {
+                    Text(book.name)
+                        .font(.headline)
+                        .foregroundStyle(isTitleHovered ? Color.accentColor : Color.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isTitleHovered = $0 }
+                .help("查看详情与读者书评")
                 Text(metaLine)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 HStack(spacing: 6) {
                     formatCapsule
-                    if let size = book.size, !size.isEmpty {
-                        Text(size)
+                    if !sizeLabel.isEmpty {
+                        Text(sizeLabel)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
-                    if let rating = book.rating, rating != "0.0", !rating.isEmpty {
+                    if let rating = ZLibDisplayText.positiveRating(book.rating) {
                         Label(rating, systemImage: "star.fill")
                             .font(.caption2)
                             .foregroundStyle(.orange)
                     }
                 }
-                if let description = book.plainDescription, !description.isEmpty {
-                    Text(description)
+                if !descriptionText.isEmpty {
+                    Text(descriptionText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(isExpanded ? nil : 2)
@@ -479,7 +497,7 @@ private struct ZLibBookRow: View {
 
             Spacer(minLength: 8)
 
-            actionArea
+            ZLibDownloadActionView(state: state, compact: true, download: download, read: read, reveal: reveal)
                 .frame(width: 112, alignment: .trailing)
         }
         .padding(10)
@@ -491,16 +509,21 @@ private struct ZLibBookRow: View {
     }
 
     private var metaLine: String {
-        var parts: [String] = []
-        if !book.authorDisplay.isEmpty { parts.append(book.authorDisplay) }
-        if let publisher = book.publisher, !publisher.isEmpty { parts.append(publisher) }
-        if let year = book.year, !year.isEmpty { parts.append(year) }
-        if let language = book.language, !language.isEmpty { parts.append(language) }
+        let parts = ZLibDisplayText.metaParts(author: book.authors, publisher: book.publisher, year: book.year, language: book.language)
         return parts.isEmpty ? " " : parts.joined(separator: " · ")
     }
 
+    private var sizeLabel: String {
+        let trimmed = (book.size ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed
+    }
+
+    private var descriptionText: String {
+        ZLibDisplayText.plainText(book.description)
+    }
+
     private var formatCapsule: some View {
-        Text(book.formatLabel)
+        Text(ZLibDisplayText.formatLabel(book.fileExtension))
             .font(.caption2.weight(.medium))
             .foregroundStyle(.white)
             .padding(.horizontal, 6)
@@ -516,42 +539,55 @@ private struct ZLibBookRow: View {
         default: .gray
         }
     }
+}
 
-    @ViewBuilder
-    private var actionArea: some View {
+// MARK: - 下载操作与实时进度（书行与详情页共用）
+
+private struct ZLibDownloadActionView: View {
+    let state: ZLibSheetView.DownloadState
+    /// 书行内只放图标，详情页放完整文字
+    var compact = true
+    let download: () -> Void
+    let read: () -> Void
+    let reveal: () -> Void
+
+    var body: some View {
         switch state {
         case .idle:
-            Button("下载") { download() }
+            Button(compact ? "下载" : "下载本书") { download() }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-        case .downloading:
+        case let .downloading(received, expected):
+            ZLibDownloadProgressView(received: received, expected: expected, compact: compact)
+        case let .downloaded(path):
             HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("下载中…")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        case .downloaded:
-            HStack(spacing: 6) {
-                Button("立即阅读") { read() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                Button {
-                    reveal()
-                } label: {
-                    Image(systemName: "folder")
+                if let path, !path.isEmpty {
+                    Button("立即阅读") { read() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                } else {
+                    Label("已下载", systemImage: "checkmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button { reveal() } label: {
+                    if compact {
+                        Image(systemName: "folder")
+                    } else {
+                        Label("访达显示", systemImage: "folder")
+                    }
                 }
                 .controlSize(.small)
+                .disabled(path == nil || path?.isEmpty == true)
                 .help("在 Finder 中显示")
             }
-        case .failed(let message):
+        case let .failed(message):
             VStack(alignment: .trailing, spacing: 4) {
                 Text(message)
                     .font(.caption2)
                     .foregroundStyle(.red)
                     .lineLimit(2)
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(compact ? .trailing : .leading)
                     .help(message)
                 Button("重试") { download() }
                     .controlSize(.small)
@@ -560,10 +596,420 @@ private struct ZLibBookRow: View {
     }
 }
 
+private struct ZLibDownloadProgressView: View {
+    let received: Int64
+    let expected: Int64
+    var compact = true
+
+    /// 站点未返回总长度时为 nil
+    private var fraction: Double? {
+        guard expected > 0 else { return nil }
+        return min(max(Double(received) / Double(expected), 0), 1)
+    }
+
+    private static func bytes(_ count: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+    }
+
+    private var progressText: String {
+        guard let fraction else { return "已接收 \(Self.bytes(received))" }
+        let percent = Int((fraction * 100).rounded())
+        let receivedText = Self.bytes(received)
+        guard !compact else { return "\(percent)% · \(receivedText)" }
+        return "\(percent)% · \(receivedText) / \(Self.bytes(expected))"
+    }
+
+    var body: some View {
+        Group {
+            if let fraction {
+                if compact {
+                    VStack(alignment: .trailing, spacing: 3) {
+                        ProgressView(value: fraction)
+                            .controlSize(.small)
+                        Text(progressText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        ProgressView(value: fraction)
+                            .controlSize(.small)
+                            .frame(width: 220)
+                        Text(progressText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(progressText)
+                        .font(compact ? .caption2 : .caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 书籍详情与读者书评
+
+private struct ZLibBookDetailSheet: View {
+    let book: ZLibBook
+    @Binding var state: ZLibSheetView.DownloadState
+    let download: () -> Void
+    let read: () -> Void
+    let reveal: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    /// 详情接口补全的详尽信息；请求失败或无 hash 时为 nil，界面回退到搜索结果字段
+    @State private var detail: ZLibraryBook?
+    @State private var commentsState: CommentsState = .loading
+
+    private enum CommentsState {
+        case loading
+        case loaded(ZLibraryCommentsResponse)
+        case failed(String)
+    }
+
+    private var info: ZLibBookDetailInfo {
+        ZLibBookDetailInfo(book: book, detail: detail)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("书籍详情")
+                    .font(.headline)
+                Spacer()
+                Button("关闭") { dismiss() }
+                    .controlSize(.small)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    header
+                    metadata
+                    descriptionSection
+                    Divider()
+                    commentsSection
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(width: 640, height: 700)
+        // 详情与书评并行加载：两个独立的 .task 互不阻塞
+        .task(id: book.id) { await loadDetail() }
+        .task(id: book.id) { await loadComments() }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 20) {
+            ZLibCoverView(urlString: info.coverURL, width: 150, height: 212, cornerRadius: 10)
+                .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+            VStack(alignment: .leading, spacing: 12) {
+                Text(info.title)
+                    .font(.title2.weight(.bold))
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(info.author)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                HStack(spacing: 8) {
+                    Text(info.format.isEmpty ? "未知格式" : info.format)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.blue, in: Capsule())
+                    if !info.size.isEmpty {
+                        Text(info.size)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let rating = info.rating {
+                        Label(rating, systemImage: "star.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                if let detail, detail.isSupportedByGull == false {
+                    Text("该格式暂不支持在 Folio 内直接阅读，但可以下载后用其他应用打开。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                ZLibDownloadActionView(state: state, compact: false, download: download, read: read, reveal: reveal)
+            }
+        }
+    }
+
+    private var metadata: some View {
+        let items = info.metadataItems
+        return Group {
+            if !items.isEmpty {
+                LazyVGrid(columns: [GridItem(.flexible(maximum: 300), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 8) {
+                    ForEach(items, id: \.label) { item in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(item.label)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 56, alignment: .leading)
+                            Text(item.value)
+                                .font(.callout)
+                                .lineLimit(2)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .padding(12)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var descriptionSection: some View {
+        if !info.description.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("内容简介")
+                    .font(.headline)
+                Text(info.description)
+                    .font(.callout)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var commentsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            switch commentsState {
+            case .loading:
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在加载读者书评…")
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            case let .loaded(response):
+                if response.commentsDisabled {
+                    commentNote(icon: "speaker.slash", text: "这本书在站点上已关闭读者评论。")
+                } else if response.threads.isEmpty {
+                    commentNote(icon: "text.bubble", text: "还没有读者留下书评。")
+                } else {
+                    Text("读者书评（\(response.count)）")
+                        .font(.headline)
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(response.threads) { thread in
+                            ZLibCommentView(comment: thread.comment)
+                            ForEach(thread.replies) { reply in
+                                ZLibCommentView(comment: reply)
+                                    .padding(.leading, 32)
+                            }
+                        }
+                    }
+                }
+            case let .failed(message):
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("书评加载失败：\(message)")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("重试") { Task { await loadComments() } }
+                        .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    private func commentNote(icon: String, text: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("读者书评")
+                .font(.headline)
+            Label(text, systemImage: icon)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func loadDetail() async {
+        guard let hash = book.hash, !hash.isEmpty, detail == nil else { return }
+        do {
+            let loaded = try await ZLibService.shared.fetchBookDetail(id: book.id, hash: hash)
+            guard !Task.isCancelled else { return }
+            detail = loaded
+        } catch {
+            // 详情补全失败时保留搜索结果已有字段，不打断阅读
+        }
+    }
+
+    private func loadComments() async {
+        commentsState = .loading
+        do {
+            let response = try await ZLibService.shared.fetchComments(bookId: book.id)
+            guard !Task.isCancelled else { return }
+            commentsState = .loaded(response)
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled else { return }
+            commentsState = .failed(error.localizedDescription)
+        }
+    }
+}
+
+private struct ZLibCommentView: View {
+    let comment: ZLibraryComment
+
+    private var initial: String {
+        let trimmed = comment.userName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "?" : String(trimmed.prefix(1)).uppercased()
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(initial)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 26, height: 26)
+                .background(Color.accentColor.opacity(0.14), in: Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(comment.userName)
+                        .font(.caption.weight(.semibold))
+                    if !comment.displayDate.isEmpty {
+                        Text(comment.displayDate)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text(comment.text)
+                    .font(.callout)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// 详情页展示信息：详情接口返回的详尽字段优先，缺失时回退到搜索结果已有字段
+private struct ZLibBookDetailInfo {
+    var title: String
+    var author: String
+    var publisher: String
+    var year: String
+    var language: String
+    var pages: String
+    var format: String
+    var size: String
+    var isbn: String
+    var series: String
+    var rating: String?
+    var description: String
+    var coverURL: String?
+
+    init(book: ZLibBook, detail: ZLibraryBook?) {
+        let searchAuthor = ZLibDisplayText.joinedAuthors(book.authors)
+        let detailAuthor = ZLibDisplayText.trimmed(detail?.author)
+        let detailCover = ZLibDisplayText.trimmed(detail?.coverURL)
+
+        title = ZLibDisplayText.trimmed(detail?.title).isEmpty ? book.name : ZLibDisplayText.trimmed(detail?.title)
+        author = ZLibDisplayText.prefer(detailAuthor, searchAuthor)
+        publisher = ZLibDisplayText.prefer(ZLibDisplayText.trimmed(detail?.publisher), ZLibDisplayText.trimmed(book.publisher))
+        year = ZLibDisplayText.prefer(ZLibDisplayText.trimmed(detail?.year), ZLibDisplayText.trimmed(book.year))
+        language = ZLibDisplayText.prefer(ZLibDisplayText.trimmed(detail?.language), ZLibDisplayText.trimmed(book.language))
+        pages = ZLibDisplayText.trimmed(detail?.pages)
+        format = ZLibDisplayText.formatLabel(ZLibDisplayText.prefer(ZLibDisplayText.trimmed(detail?.fileExtension), ZLibDisplayText.trimmed(book.fileExtension)))
+        size = ZLibDisplayText.prefer(ZLibDisplayText.trimmed(detail?.displaySize), ZLibDisplayText.trimmed(book.size))
+        isbn = ZLibDisplayText.prefer(ZLibDisplayText.trimmed(detail?.isbn), ZLibDisplayText.trimmed(book.isbn))
+        series = ZLibDisplayText.trimmed(detail?.series)
+        rating = ZLibDisplayText.positiveRating(detail?.displayRating) ?? ZLibDisplayText.positiveRating(book.rating)
+        description = ZLibDisplayText.plainText(ZLibDisplayText.prefer(ZLibDisplayText.trimmed(detail?.description), ZLibDisplayText.trimmed(book.description)))
+        coverURL = detailCover.isEmpty ? book.cover : detailCover
+    }
+
+    var metadataItems: [(label: String, value: String)] {
+        [
+            ("出版社", publisher),
+            ("出版年份", year),
+            ("语言", language),
+            ("页数", pages),
+            ("格式", format),
+            ("体积", size),
+            ("ISBN", isbn),
+            ("丛书", series),
+        ]
+        .filter { !$0.value.isEmpty }
+    }
+}
+
+/// 展示用纯函数：HTML 转纯文本、字段取舍与格式化
+private enum ZLibDisplayText {
+    static func trimmed(_ raw: String?) -> String {
+        (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 首选值为空时回退到备用值
+    static func prefer(_ preferred: String, _ fallback: String) -> String {
+        preferred.isEmpty ? fallback : preferred
+    }
+
+    static func joinedAuthors(_ authors: [String]?) -> String {
+        (authors ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "、")
+    }
+
+    static func formatLabel(_ raw: String?) -> String {
+        let ext = trimmed(raw)
+        return ext.isEmpty ? "" : ext.uppercased()
+    }
+
+    /// 仅当确有 HTML 标签时才转换，纯文本原样保留
+    static func plainText(_ raw: String?) -> String {
+        let source = trimmed(raw)
+        guard source.contains("<"), source.contains(">") else { return source }
+        return ZLibraryHTMLText.htmlToPlainText(source)
+    }
+
+    static func positiveRating(_ raw: String?) -> String? {
+        let value = trimmed(raw)
+        guard !value.isEmpty, let number = Double(value), number > 0 else { return nil }
+        return String(format: "%.1f", number)
+    }
+
+    static func metaParts(author: [String]?, publisher: String?, year: String?, language: String?) -> [String] {
+        let authorText = joinedAuthors(author)
+        var parts: [String] = []
+        if !authorText.isEmpty { parts.append(authorText) }
+        let publisherText = trimmed(publisher)
+        if !publisherText.isEmpty { parts.append(publisherText) }
+        let yearText = trimmed(year)
+        if !yearText.isEmpty { parts.append(yearText) }
+        let languageText = trimmed(language)
+        if !languageText.isEmpty { parts.append(languageText) }
+        return parts
+    }
+}
+
 // MARK: - 封面
 
 private struct ZLibCoverView: View {
     let urlString: String?
+    var width: CGFloat = 46
+    var height: CGFloat = 64
+    var cornerRadius: CGFloat = 6
 
     @State private var image: NSImage?
 
@@ -575,15 +1021,16 @@ private struct ZLibCoverView: View {
                     .scaledToFill()
             } else {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: cornerRadius)
                         .fill(Color.secondary.opacity(0.12))
                     Image(systemName: "book.closed")
+                        .font(.system(size: min(width, height) * 0.28, weight: .regular))
                         .foregroundStyle(.secondary)
                 }
             }
         }
-        .frame(width: 46, height: 64)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: urlString) {
             guard image == nil, let urlString, let url = URL(string: urlString) else { return }
             do {
@@ -598,10 +1045,27 @@ private struct ZLibCoverView: View {
     }
 }
 
-// MARK: - 配置包文件面板辅助（复用于找书向导与设置页）
+// MARK: - 镜像站点探测结果的中文文案
+
+extension ZLibraryMirrorStatus {
+    /// 供配置向导与设置页共用的中文一句话结论
+    var zlibProbeTitle: String {
+        switch status {
+        case .healthy: "站点可用"
+        case .challenged: "需要人机验证"
+        case .diamwallBlocked: "被站点拦截"
+        case .redirectLoop: "跳转异常"
+        case .httpError: "站点响应异常"
+        case .networkError: "网络错误"
+        case .invalidDomain: "域名无效"
+        }
+    }
+}
+
+// MARK: - 文件面板辅助（复用于找书向导与设置页）
 
 enum ZLibConfigPanelHelper {
-    /// 弹出保存面板导出 `.folio-zlib` 配置包，返回结果提示（是否成功, 文案）
+    /// 弹出保存面板导出 `.folio-zlib` 配置包，返回结果提示（是否成功, 文案）；用户取消时为 nil
     static func exportBundle(includeProxy: Bool) -> (ok: Bool, message: String)? {
         let data: Data
         do {
@@ -646,21 +1110,17 @@ enum ZLibConfigPanelHelper {
         }
     }
 
-    /// 弹出文件面板安装本地 `zlib` 可执行文件到 `~/.local/bin/zlib`
-    static func installCLI() -> (ok: Bool, message: String)? {
+    /// 弹出打开面板选择浏览器导出的 Netscape 格式 Cookie 文本文件（.txt）；用户取消时为 nil
+    static func importCookieFile() -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "选择 zlib 命令行程序"
-        panel.message = "选择已下载的 zlib 可执行文件，Folio 会自动复制到 ~/.local/bin/zlib 并赋予执行权限"
+        panel.title = "导入浏览器 Cookie 文件"
+        panel.message = "选择在浏览器登录 Z-Library 后导出的 Cookie 文本文件（Netscape 格式，.txt）"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        do {
-            let dest = try ZLibService.shared.installCLIFromFile(url)
-            return (true, "已安装找书引擎到 \(dest)")
-        } catch {
-            return (false, error.localizedDescription)
-        }
+        panel.allowedContentTypes = [.plainText, .data]
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url
     }
 }
 
@@ -676,55 +1136,43 @@ struct ZLibSetupView: View {
     @State private var includeProxyOnExport = false
     @State private var feedback: (ok: Bool, text: String)?
 
-    // 账号密码表单
+    // 方式二：账号密码与 Cookie 导入
     @State private var email = ""
     @State private var password = ""
-    @State private var customDomain = ""
-    @State private var useEAPI = false
-    @State private var showMoreLoginOptions = false
     @State private var isLoggingIn = false
-    @State private var copiedInstallHint = false
+    @State private var isImportingCookie = false
 
-    private var cliPath: String? { zlib.resolvedCLIPath() }
+    // 方式三：站点域名与连通性测试
+    @State private var domainInput = ""
+    @State private var isProbing = false
+    @State private var probeResult: ZLibraryMirrorStatus?
+
+    private var trimmedEmail: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedDomainInput: String { domainInput.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 statusCard
                 if let feedback {
-                    HStack(spacing: 8) {
-                        Image(systemName: feedback.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(feedback.ok ? Color.green : Color.orange)
-                        Text(feedback.text)
-                            .font(.callout)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        (feedback.ok ? Color.green : Color.orange).opacity(0.10),
-                        in: RoundedRectangle(cornerRadius: 8)
-                    )
-                }
-
-                if cliPath == nil {
-                    cliInstallCard
+                    feedbackBanner(feedback)
                 }
 
                 configBundleCard
                 loginCard
-
-                if cliPath != nil {
-                    cliInstallCard
-                }
+                mirrorCard
             }
             .padding(20)
         }
         .onAppear {
             if status == nil { status = initialStatus }
+            if domainInput.isEmpty { domainInput = zlib.domain }
         }
         .onChange(of: initialStatus) { _, newValue in
             if let newValue { status = newValue }
+        }
+        .onChange(of: zlib.domain) { _, newValue in
+            domainInput = newValue
         }
     }
 
@@ -751,21 +1199,9 @@ struct ZLibSetupView: View {
             }
 
             HStack(spacing: 10) {
-                statusBadge(
-                    title: "找书引擎",
-                    value: zlib.isUsingBundledCLI ? "内置已就绪" : (cliPath != nil ? "已安装" : "未安装"),
-                    ok: cliPath != nil
-                )
-                statusBadge(
-                    title: "网络代理",
-                    value: zlib.effectiveProxyDisplay(),
-                    ok: true
-                )
-                statusBadge(
-                    title: "登录状态",
-                    value: loginStatusLabel,
-                    ok: status?.isReady == true
-                )
+                statusBadge(title: "找书引擎", value: "原生内置", ok: true)
+                statusBadge(title: "当前站点", value: zlib.domain, ok: siteOK)
+                statusBadge(title: "登录状态", value: loginStatusLabel, ok: status?.isReady == true)
             }
 
             if let status {
@@ -775,19 +1211,22 @@ struct ZLibSetupView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 1))
+        .modifier(ZLibSetupCardStyle())
+    }
+
+    /// 站点探测显示「可用」时亮绿灯；其余状态不亮红灯，避免未探测时误导
+    private var siteOK: Bool {
+        guard let probeResult else { return true }
+        return probeResult.status == .healthy
     }
 
     private var loginStatusLabel: String {
         switch status {
-        case let .ready(profile, _, _): "剩余 \(profile.remaining)/\(profile.total)"
+        case let .ready(profile, _): "今日剩余 \(profile.remaining)/\(profile.total)"
         case .notLoggedIn: "未登录"
         case .networkIssue: "网络异常"
-        case .cliMissing: "缺少引擎"
         case .failed: "检测失败"
-        case nil: "待检测"
+        case nil: zlib.isSignedIn ? "已登录 · 待检测" : "待检测"
         }
     }
 
@@ -812,14 +1251,30 @@ struct ZLibSetupView: View {
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    // MARK: 方案一：一键导出／导入配置包
+    private func feedbackBanner(_ feedback: (ok: Bool, text: String)) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: feedback.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(feedback.ok ? Color.green : Color.orange)
+            Text(feedback.text)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            (feedback.ok ? Color.green : Color.orange).opacity(0.10),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+    }
+
+    // MARK: 方式一：一键导入 / 导出配置包
 
     private var configBundleCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Label("方式一：一键导入 / 导出配置包", systemImage: "shippingbox")
                     .font(.headline)
-                Text("推荐给家人 · 10 秒完成")
+                Text("最推荐给家人 · 10 秒完成")
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -827,7 +1282,7 @@ struct ZLibSetupView: View {
                     .foregroundStyle(Color.accentColor)
             }
 
-            Text("在已配好找书的电脑点「导出配置包」，隔空投送到新电脑后点「导入配置包」即可自动写入登录态并开始搜书，全程不用命令行。配置包含登录凭证，用完建议删除。")
+            Text("在已配好找书的电脑点「导出配置包」，隔空投送到新电脑后点「导入配置包」即可自动写入登录态、复测连接并回到搜书页，全程不用命令行。配置包含登录凭证，用完建议删除。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -861,21 +1316,20 @@ struct ZLibSetupView: View {
                     .help("默认关闭：让新电脑自动跟随自己的系统代理，避免端口不一致")
             }
         }
-        .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 1))
+        .modifier(ZLibSetupCardStyle())
     }
 
-    // MARK: 方案二：App 内账号密码登录
+    // MARK: 方式二：直接登录或导入浏览器 Cookie
 
     private var loginCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("方式二：直接登录 Z-Library 账号", systemImage: "person.badge.key")
+            Label("方式二：账号密码登录 / 导入浏览器 Cookie", systemImage: "person.badge.key")
                 .font(.headline)
 
-            Text("如果使用独立账号，或原登录态已过期，可以直接在这里填写账号与代理完成登录。")
+            Text("使用独立账号或原登录态过期时，可直接在此登录；若遇到反爬人机验证，也可在浏览器登录后导出 Netscape 格式 Cookie 文件（.txt）一键导入。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                 GridRow {
@@ -903,24 +1357,6 @@ struct ZLibSetupView: View {
                 }
             }
 
-            DisclosureGroup("更多登录选项（自定义域名 / EAPI）", isExpanded: $showMoreLoginOptions) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 10) {
-                        Text("登录域名")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 68, alignment: .leading)
-                        TextField("留空自动探测（如 https://z-library.sk）", text: $customDomain)
-                            .textFieldStyle(.roundedBorder)
-                    }
-                    Toggle("使用移动端 EAPI 接口模式（网页验证困难时可开启）", isOn: $useEAPI)
-                        .font(.caption)
-                }
-                .padding(.top, 6)
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
             HStack(spacing: 10) {
                 Button {
                     Task { await performLogin() }
@@ -935,66 +1371,93 @@ struct ZLibSetupView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isLoggingIn || cliPath == nil || email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                .disabled(isLoggingIn || isImportingCookie || trimmedEmail.isEmpty || password.isEmpty)
 
-                if status?.isReady == true {
+                Button {
+                    Task { await performCookieImport() }
+                } label: {
+                    if isImportingCookie {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("正在导入…")
+                        }
+                    } else {
+                        Label("导入浏览器 Cookie…", systemImage: "doc.text")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(isLoggingIn || isImportingCookie)
+
+                Spacer()
+
+                if zlib.isSignedIn {
                     Button("退出当前账号") {
                         Task { await performLogout() }
                     }
                     .buttonStyle(.bordered)
-                    .disabled(isLoggingIn)
+                    .disabled(isLoggingIn || isImportingCookie)
                 }
             }
         }
-        .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 1))
+        .modifier(ZLibSetupCardStyle())
     }
 
-    // MARK: 方案三：兜底导入 CLI 程序
+    // MARK: 方式三：站点域名与连通性测试
 
-    private var cliInstallCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(cliPath == nil ? "缺少找书引擎（zlib）" : "高级：找书引擎路径", systemImage: "terminal")
-                .font(.subheadline.weight(.semibold))
-            Text(cliPath == nil
-                 ? "当前安装包未内置 zlib 程序。建议直接安装官方打包的 Folio-macOS14-arm64.dmg，或点下方按钮导入本机已有的 zlib 文件。"
-                 : "当前使用：\(zlib.isUsingBundledCLI ? "Folio 内置 zlib 引擎" : (cliPath ?? ""))。如需替换自定义版本，可在下方导入或填写路径。")
+    private var mirrorCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("方式三：站点域名与连通性检测", systemImage: "globe")
+                .font(.headline)
+
+            Text("如当前镜像无法访问，可从候选列表中切换，或输入新的 HTTPS 域名后点击「检测并使用」。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                Button {
-                    if let res = ZLibConfigPanelHelper.installCLI() {
-                        feedback = (res.ok, res.message)
-                        if res.ok {
-                            Task { await runCheck(notifyOnReady: true) }
+                TextField("https://z-lib.gd", text: $domainInput)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { Task { await performProbe() } }
+
+                Menu {
+                    ForEach(zlib.allKnownDomains, id: \.self) { candidate in
+                        Button(candidate) {
+                            domainInput = candidate
+                            zlib.setAndSaveDomain(candidate)
                         }
                     }
                 } label: {
-                    Label("导入 zlib 程序文件…", systemImage: "doc.badge.plus")
+                    Label("候选站点", systemImage: "chevron.down")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .menuStyle(.borderedButton)
+                .fixedSize()
 
-                Button(copiedInstallHint ? "已复制命令" : "复制命令行安装参考") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(
-                        "mkdir -p ~/.local/bin && chmod +x ~/.local/bin/zlib && ~/.local/bin/zlib login",
-                        forType: .string
-                    )
-                    copiedInstallHint = true
+                Button {
+                    Task { await performProbe() }
+                } label: {
+                    if isProbing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("检测并使用")
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .disabled(isProbing || trimmedDomainInput.isEmpty)
+            }
 
-                Spacer()
+            if let probeResult {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(probeResult.status == .healthy ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text("\(probeResult.domain)：\(probeResult.zlibProbeTitle)\(probeResult.detail.isEmpty ? "" : "（\(probeResult.detail)）")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
         }
-        .padding(12)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1))
+        .modifier(ZLibSetupCardStyle())
     }
 
     // MARK: 动作
@@ -1005,8 +1468,8 @@ struct ZLibSetupView: View {
         let result = await ZLibService.shared.diagnose()
         status = result
         switch result {
-        case let .ready(profile, _, _):
-            feedback = (true, "连接正常，今日剩余 \(profile.remaining) / \(profile.total) 本。")
+        case let .ready(profile, domain):
+            feedback = (true, "连接正常（\(domain)），今日剩余 \(profile.remaining) / \(profile.total) 本。")
             if notifyOnReady {
                 onConfigured?()
             }
@@ -1019,12 +1482,7 @@ struct ZLibSetupView: View {
         isLoggingIn = true
         defer { isLoggingIn = false }
         do {
-            try await ZLibService.shared.login(
-                email: email,
-                password: password,
-                domain: customDomain,
-                useEAPI: useEAPI
-            )
+            try await ZLibService.shared.login(email: trimmedEmail, password: password, domain: nil)
             password = ""
             feedback = (true, "登录成功，正在验证当日额度…")
             await runCheck(notifyOnReady: true)
@@ -1033,13 +1491,52 @@ struct ZLibSetupView: View {
         }
     }
 
-    private func performLogout() async {
+    private func performCookieImport() async {
+        guard let url = ZLibConfigPanelHelper.importCookieFile() else { return }
+        isImportingCookie = true
+        defer { isImportingCookie = false }
         do {
-            try await ZLibService.shared.logout()
-            status = .notLoggedIn(message: "已退出登录")
-            feedback = (true, "已退出当前 Z-Library 账号。")
+            _ = try await ZLibService.shared.importCookieFile(at: url, domain: nil)
+            feedback = (true, "Cookie 导入成功，正在验证当日额度…")
+            await runCheck(notifyOnReady: true)
         } catch {
-            feedback = (false, error.localizedDescription)
+            // 导入失败时给出可操作的下一步，而不是只丢一行英文报错
+            feedback = (false, "Cookie 导入失败：\(error.localizedDescription) 请确认选的是浏览器导出的 Netscape 格式 .txt 文件，且其中包含当前站点的登录 Cookie。")
         }
+    }
+
+    private func performProbe() async {
+        let raw = trimmedDomainInput
+        guard !raw.isEmpty else { return }
+        isProbing = true
+        defer { isProbing = false }
+        let result = await ZLibService.shared.probeMirror(raw)
+        probeResult = result
+        switch result.status {
+        case .healthy:
+            zlib.setAndSaveDomain(result.domain)
+            feedback = (true, "站点可用，已切换到 \(result.domain)，正在检测连接…")
+            await runCheck(notifyOnReady: true)
+        case .challenged, .diamwallBlocked:
+            feedback = (false, "\(result.zlibProbeTitle)：该站点触发了反爬验证。可换一个镜像站点重试，或先用浏览器在该站点完成人机验证，再用「导入浏览器 Cookie…」登录。")
+        default:
+            feedback = (false, "\(result.zlibProbeTitle)，未能使用 \(raw)。请检查域名拼写与网络代理，或换一个镜像站点重试。")
+        }
+    }
+
+    private func performLogout() async {
+        await ZLibService.shared.logout()
+        status = .notLoggedIn(message: "已退出登录")
+        feedback = (true, "已退出当前 Z-Library 账号。")
+    }
+}
+
+/// 向导卡片统一描边、底色与内边距的样式修饰器
+private struct ZLibSetupCardStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(14)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 1))
     }
 }

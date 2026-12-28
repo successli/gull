@@ -35,6 +35,8 @@ private struct SettingsView: View {
     @State private var portText = String(WebServer.shared.port)
     @Bindable private var zlib = ZLibService.shared
     @State private var isCheckingZLib = false
+    @State private var isProbingMirror = false
+    @State private var domainInput = ZLibService.shared.domain
     @State private var zlibCheckResult: (ok: Bool, text: String)?
     @State private var showAdvanced = false
 
@@ -157,13 +159,11 @@ private struct SettingsView: View {
             Toggle("在顶部工具栏显示「找书」入口", isOn: $settings.showZLibInToolbar)
 
             HStack(spacing: 8) {
-                Text("引擎状态")
+                Text("找书引擎")
                     .foregroundStyle(.secondary)
                     .frame(width: 70, alignment: .leading)
-                Text(zlib.isUsingBundledCLI ? "Folio 内置 zlib（已就绪）" : (zlib.resolvedCLIPath() ?? "未检测到"))
+                Text("Folio 原生内置（无需外部 CLI）")
                     .font(.callout)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
                 Spacer()
                 Button(isCheckingZLib ? "检测中…" : "检测连接") { Task { await checkZLib() } }
                     .disabled(isCheckingZLib)
@@ -175,11 +175,32 @@ private struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                Text("自定义路径")
+                Text("站点域名")
                     .foregroundStyle(.secondary)
                     .frame(width: 70, alignment: .leading)
-                TextField("留空优先使用内置引擎或 ~/.local/bin/zlib", text: $zlib.cliPath)
+                TextField("https://z-lib.gd", text: $domainInput)
                     .textFieldStyle(.roundedBorder)
+                    .onSubmit { Task { await probeAndUseDomain() } }
+                Menu {
+                    ForEach(zlib.allKnownDomains, id: \.self) { candidate in
+                        Button(candidate) {
+                            domainInput = candidate
+                            zlib.setAndSaveDomain(candidate)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "chevron.down")
+                }
+                .menuStyle(.borderedButton)
+                .fixedSize()
+                .help("从候选镜像列表选择")
+                Button(isProbingMirror ? "检测中…" : "检测并使用") {
+                    Task { await probeAndUseDomain() }
+                }
+                .disabled(isProbingMirror || domainInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .onChange(of: zlib.domain) { _, newValue in
+                if domainInput != newValue { domainInput = newValue }
             }
             HStack(spacing: 8) {
                 Text("代理地址")
@@ -214,6 +235,21 @@ private struct SettingsView: View {
         defer { isCheckingZLib = false }
         let status = await ZLibService.shared.diagnose()
         zlibCheckResult = (status.isReady, status.advice)
+    }
+
+    private func probeAndUseDomain() async {
+        let candidate = domainInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return }
+        isProbingMirror = true
+        defer { isProbingMirror = false }
+        let result = await ZLibService.shared.probeMirror(candidate)
+        if result.status == .healthy {
+            zlib.setAndSaveDomain(result.domain)
+            domainInput = zlib.domain
+            zlibCheckResult = (true, "镜像可用并已切换至 \(zlib.domain)")
+        } else {
+            zlibCheckResult = (false, "\(result.domain)：\(result.detail)")
+        }
     }
 
     private func chooseZLibDirectory() {

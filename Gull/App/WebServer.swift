@@ -556,19 +556,20 @@ final class WebServer {
         return jsonDataResponse(rawJSON, isGzipped: false)
     }
 
-    // MARK: - Z-Library 找书与下载（复用 ZLibService，网页端不直接接触 zlib CLI）
+    // MARK: - Z-Library 找书与下载（复用 ZLibService 纯 Swift 原生 EAPI 引擎）
 
-    /// 纯本地即时返回：CLI 是否可用、生效代理与可选下载目录，不联网
+    /// 纯本地即时返回：原生引擎可用状态、登录状态、生效代理与可选下载目录，不联网
     private func handleZLibStatus() -> HTTPResponse {
         let service = ZLibService.shared
-        let cliPath = service.resolvedCLIPath()
         let directories: [[String: String]] = service.availableDownloadDirectories(from: libraryStore).map {
             ["label": $0.label, "path": $0.path]
         }
         return jsonResponse([
             "ok": true,
-            "available": cliPath != nil,
-            "cliPath": cliPath ?? "",
+            "available": true,
+            "cliPath": "Folio 原生内置引擎",
+            "signedIn": service.isSignedIn,
+            "domain": service.domain,
             "proxy": service.effectiveProxyDisplay(),
             "directories": directories,
             "defaultDirectory": service.resolvedDefaultDownloadDirectory(from: libraryStore),
@@ -604,6 +605,7 @@ final class WebServer {
             let books: [[String: Any]] = result.books.map { book in
                 [
                     "id": book.id,
+                    "hash": book.hash ?? "",
                     "name": book.name,
                     "authors": book.authors ?? [],
                     "authorDisplay": book.authorDisplay,
@@ -708,10 +710,12 @@ final class WebServer {
             return HTTPResponse.jsonError(status: 400, message: "缺少书籍 ID")
         }
         let trimmedName = (payload["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedHash = (payload["hash"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let book = ZLibBook(
             id: zlibId,
             name: trimmedName.isEmpty ? "book" : trimmedName,
-            hash: nil, isbn: nil, url: nil, cover: nil, authors: nil, publisher: nil,
+            hash: (trimmedHash?.isEmpty == false) ? trimmedHash : nil,
+            isbn: nil, url: nil, cover: nil, authors: nil, publisher: nil,
             year: nil, language: nil, fileExtension: nil, size: nil, rating: nil, quality: nil,
             description: nil, downloadURL: nil
         )
@@ -755,15 +759,26 @@ final class WebServer {
         }
     }
 
-    /// 把 zlib 相关错误映射为 HTTP 状态码与中文说明
+    /// 把 Z-Library 相关错误映射为 HTTP 状态码与中文说明
     private func zlibErrorResponse(_ error: Error) -> HTTPResponse {
         let status: Int
-        switch error as? ZLibError {
-        case .cliNotFound: status = 503
-        case .notLoggedIn: status = 401
-        case .timeout: status = 504
-        case .invalidQuery: status = 400
-        default: status = 502
+        if let native = error as? ZLibraryError {
+            switch native {
+            case .notLoggedIn, .sessionExpired: status = 401
+            case .invalidDomain, .invalidBookRef, .invalidCookieFile, .missingSessionCookies: status = 400
+            case .botProtection: status = 502
+            default: status = 502
+            }
+        } else if let urlError = error as? URLError, urlError.code == .timedOut {
+            status = 504
+        } else {
+            switch error as? ZLibError {
+            case .cliNotFound: status = 503
+            case .notLoggedIn: status = 401
+            case .timeout: status = 504
+            case .invalidQuery: status = 400
+            default: status = 502
+            }
         }
         return HTTPResponse.jsonError(status: status, message: error.localizedDescription)
     }
