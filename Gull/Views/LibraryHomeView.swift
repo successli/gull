@@ -312,7 +312,7 @@ struct LibraryHomeView: View {
             Button {
                 onOpenBook(book.filePath)
             } label: {
-                Label("继续阅读", systemImage: "book.open")
+                Label("继续阅读", systemImage: "book.pages")
                     .font(.callout.weight(.medium))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -715,7 +715,7 @@ private struct ShelfBookCard: View {
 
     @ViewBuilder
     private var bookMenuItems: some View {
-        Button { onOpen() } label: { Label("打开阅读", systemImage: "book.open") }
+        Button { onOpen() } label: { Label("打开阅读", systemImage: "book.pages") }
         Button { AppDelegate.shared.openBook(book.url) } label: { Label("在新窗口打开", systemImage: "macwindow.badge.plus") }
         Divider()
         Button(action: onTogglePin) {
