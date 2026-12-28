@@ -403,7 +403,7 @@ final class WebServer {
             return handleLibrary(acceptsGzip: acceptsGzip)
         }
 
-        // 4. Z-Library 找书：状态、配额、搜索、封面代理与下载入库
+        // 4. Z-Library 找书：状态、配额、搜索、书籍详情、读者书评、封面代理与下载入库
         if path.hasPrefix("/api/zlib/") {
             switch (req.method, path) {
             case ("GET", "/api/zlib/status"):
@@ -412,6 +412,10 @@ final class WebServer {
                 return await handleZLibProfile()
             case ("GET", "/api/zlib/search"):
                 return await handleZLibSearch(query: req.query)
+            case ("GET", "/api/zlib/detail"):
+                return await handleZLibDetail(query: req.query)
+            case ("GET", "/api/zlib/comments"):
+                return await handleZLibComments(query: req.query)
             case ("GET", "/api/zlib/cover"):
                 return await handleZLibCover(rawURL: req.query["url"])
             case ("POST", "/api/zlib/download"):
@@ -625,6 +629,78 @@ final class WebServer {
                 "page": result.page,
                 "totalPages": result.totalPages,
                 "books": books,
+            ])
+        } catch {
+            return zlibErrorResponse(error)
+        }
+    }
+
+    /// 书籍详情：补全完整简介与出版信息，供手机端搜书卡片展开时按需拉取
+    private func handleZLibDetail(query: [String: String]) async -> HTTPResponse {
+        let id = (query["id"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hash = (query["hash"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !hash.isEmpty else {
+            return HTTPResponse.jsonError(status: 400, message: "缺少书籍 ID 或校验参数")
+        }
+
+        do {
+            let detail = try await ZLibService.shared.fetchBookDetail(id: id, hash: hash)
+            return jsonResponse([
+                "ok": true,
+                "book": [
+                    "id": detail.id,
+                    "hash": detail.hash,
+                    "title": detail.title,
+                    "author": detail.author,
+                    "publisher": detail.publisher,
+                    "year": detail.year,
+                    "language": detail.language,
+                    "pages": detail.pages,
+                    "extension": detail.fileExtension,
+                    "size": detail.displaySize,
+                    "isbn": detail.isbn,
+                    "series": detail.series,
+                    "rating": detail.displayRating ?? "",
+                    // 简介原文可能带 HTML，统一去标签后再下发，前端仍按纯文本渲染
+                    "description": ZLibHelpers.stripHTML(detail.description),
+                    "coverUrl": zlibCoverProxyPath(detail.coverURL),
+                ],
+            ])
+        } catch {
+            return zlibErrorResponse(error)
+        }
+    }
+
+    /// 读者书评：返回主评与各自的回复楼层，供手机端搜书卡片展开时按需拉取
+    private func handleZLibComments(query: [String: String]) async -> HTTPResponse {
+        let id = (query["id"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else {
+            return HTTPResponse.jsonError(status: 400, message: "缺少书籍 ID")
+        }
+
+        func commentJSON(_ comment: ZLibraryComment) -> [String: Any] {
+            [
+                "id": comment.id,
+                "userName": comment.userName,
+                "date": comment.date,
+                "text": comment.text,
+            ]
+        }
+
+        do {
+            let response = try await ZLibService.shared.fetchComments(bookId: id)
+            let threads: [[String: Any]] = response.threads.map { thread in
+                var item: [String: Any] = ["comment": commentJSON(thread.comment)]
+                if !thread.replies.isEmpty {
+                    item["replies"] = thread.replies.map(commentJSON)
+                }
+                return item
+            }
+            return jsonResponse([
+                "ok": true,
+                "commentsDisabled": response.commentsDisabled,
+                "count": response.count,
+                "threads": threads,
             ])
         } catch {
             return zlibErrorResponse(error)

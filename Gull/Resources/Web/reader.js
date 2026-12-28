@@ -132,6 +132,8 @@
   async function load(config) {
     const current = ++generation;
     ready = false;
+    closeLightbox();
+    hideTableButton();
     content.classList.remove('ready');
     content.textContent = '';
     sections = [];
@@ -211,7 +213,7 @@
     refreshSearchHighlights();
     reportLayout();
     reportScroll();
-    post({ type: 'rendered' });
+    post({ type: 'rendered', token: config.token || '' });
   }
 
   async function waitForFonts() {
@@ -259,13 +261,17 @@
       img.decoding = 'async';
       // 前 2 章立即加载，其余章节的图片靠近视口时再加载，缩短首屏渲染时间。
       img.loading = chapterIndex > 1 ? 'lazy' : 'eager';
-      if (img.complete && img.naturalWidth > 0) img.classList.add('image-loaded');
+      if (img.complete && img.naturalWidth > 0) {
+        img.classList.add('image-loaded');
+        markZoomableImage(img);
+      }
     }
   }
 
   content.addEventListener('load', (event) => {
     if (event.target instanceof HTMLImageElement) {
       event.target.classList.add('image-loaded');
+      markZoomableImage(event.target);
       layoutChanged();
     }
   }, true);
@@ -512,7 +518,7 @@
 
   // 翻页模式下支持纯鼠标点击页面左右边缘（各 18% 热区）直接翻页，避免依赖键盘方向键。
   document.addEventListener('click', (event) => {
-    if (!paginated || !ready || event.button !== 0) return;
+    if (!paginated || !ready || lightboxOpen || event.button !== 0) return;
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     if (event.target && event.target.closest && event.target.closest('a, button, input, img.epub-footnote')) return;
     const selection = window.getSelection();
@@ -529,7 +535,7 @@
   // Arrow keys, space, Page Up/Down, Home and End turn pages. Shift-arrows are
   // left alone (they extend a selection), as is anything with a modifier.
   document.addEventListener('keydown', (event) => {
-    if (!paginated || !ready || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (!paginated || !ready || lightboxOpen || event.metaKey || event.ctrlKey || event.altKey) return;
     let target = null;
     switch (event.key) {
       case 'ArrowRight': case 'ArrowDown': case 'PageDown':
@@ -559,7 +565,7 @@
   let wheelSpent = false;
   let wheelTimer = null;
   function handlePaginatedWheel(event) {
-    if (!paginated) return;
+    if (!paginated || lightboxOpen) return;
     event.preventDefault();
     if (!ready || event.ctrlKey) return;
     clearTimeout(wheelTimer);
@@ -764,11 +770,33 @@
     goTo(Math.max(0, Math.min(maxPosition(), top)));
   }
 
-  // --- Links and footnotes ---------------------------------------------------
+  /** 返回当前阅读位置快照，供文内链接跳转前记录历史。 */
+  function currentPosition() {
+    const anchor = (paginated && spreadAnchor) || currentAnchor();
+    const max = maxPosition();
+    return {
+      progress: max > 0 ? Math.min(1, viewPosition() / max) : 0,
+      chapterId: anchor && anchor.section ? chapterIdOf(anchor.section) : null,
+      ratio: anchor ? anchor.ratio || 0 : 0,
+    };
+  }
+
+  /** 跳回历史记录的指定位置（返回 / 前进）。 */
+  function goToPosition(position) {
+    if (!ready || !position) return;
+    restorePosition(position);
+    if (!paginated) viewMoved();
+  }
+
+  // --- Links, footnotes and lightbox -----------------------------------------
 
   content.addEventListener('click', (event) => {
     const link = event.target.closest('a');
-    if (!link) return;
+    if (!link) {
+      const figure = zoomableAt(event.target);
+      if (figure && window.getSelection().isCollapsed) openLightbox(figure);
+      return;
+    }
     const href = link.getAttribute('href');
     event.preventDefault();
     if (!href) return;
@@ -794,8 +822,248 @@
     }
 
     const section = link.closest('section.gull-chapter');
-    scrollToHref(href, section ? chapterIdOf(section) : null);
+    const from = currentPosition();
+    if (scrollToHref(href, section ? chapterIdOf(section) : null)) {
+      post({ type: 'jumped', from });
+    }
   });
+
+  // --- 图片与表格点击放大灯箱（Lightbox） --------------------------------------
+  // wheel 缩放监听仅挂在 #lightbox 元素本身（默认 display: none），不影响正文 GPU 异步滚动线程。
+
+  const lightbox = document.createElement('div');
+  lightbox.id = 'lightbox';
+  lightbox.setAttribute('role', 'dialog');
+  lightbox.setAttribute('aria-modal', 'true');
+  const stage = document.createElement('div');
+  stage.className = 'lightbox-stage';
+  const closeButton = document.createElement('button');
+  closeButton.type = 'button';
+  closeButton.className = 'lightbox-close';
+  closeButton.setAttribute('aria-label', '关闭放大预览');
+  lightbox.append(stage, closeButton);
+  document.body.appendChild(lightbox);
+
+  const tableButton = document.createElement('button');
+  tableButton.type = 'button';
+  tableButton.id = 'table-zoom';
+  tableButton.setAttribute('aria-label', '放大查看表格');
+  document.body.appendChild(tableButton);
+
+  let lightboxOpen = false;
+  let lightboxItem = null;
+  let view = { x: 0, y: 0, scale: 1 };
+  let fitView = null;
+  let hoveredTable = null;
+  const MIN_IMAGE_SIZE = 40;
+
+  function markZoomableImage(img) {
+    const ok = !img.classList.contains('epub-footnote')
+      && !img.classList.contains('image-missing')
+      && (img.naturalWidth >= MIN_IMAGE_SIZE || img.naturalHeight >= MIN_IMAGE_SIZE);
+    img.classList.toggle('zoomable', ok);
+  }
+
+  function zoomableAt(target) {
+    if (!(target instanceof Element)) return null;
+    const img = target.closest('img');
+    if (img) {
+      if (img.classList.contains('epub-footnote') || img.classList.contains('image-missing')) return null;
+      return img.naturalWidth >= MIN_IMAGE_SIZE || img.naturalHeight >= MIN_IMAGE_SIZE ? img : null;
+    }
+    const svg = target.closest('svg');
+    return svg && svg.querySelector('image') ? svg : null;
+  }
+
+  function applyView() {
+    if (!lightboxItem) return;
+    lightboxItem.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+  }
+
+  function itemSize() {
+    if (lightboxItem instanceof HTMLImageElement) {
+      return { width: lightboxItem.naturalWidth || 1, height: lightboxItem.naturalHeight || 1 };
+    }
+    return { width: lightboxItem.offsetWidth || 1, height: lightboxItem.offsetHeight || 1 };
+  }
+
+  function computeFit() {
+    const margin = 48;
+    const width = Math.max(1, window.innerWidth - margin * 2);
+    const height = Math.max(1, window.innerHeight - margin * 2);
+    const size = itemSize();
+    const isTable = !(lightboxItem instanceof HTMLImageElement) && !(lightboxItem instanceof SVGElement);
+    let scale = Math.min(width / size.width, height / size.height);
+    scale = isTable ? Math.max(0.6, Math.min(1, width / size.width)) : Math.min(2, scale);
+    const scaledHeight = size.height * scale;
+    return {
+      scale,
+      x: (window.innerWidth - size.width * scale) / 2,
+      y: scaledHeight > height ? margin : (window.innerHeight - scaledHeight) / 2,
+    };
+  }
+
+  function zoomAt(factor, cx, cy) {
+    const scale = Math.max(0.1, Math.min(10, view.scale * factor));
+    const ratio = scale / view.scale;
+    view = { scale, x: cx - (cx - view.x) * ratio, y: cy - (cy - view.y) * ratio };
+    applyView();
+  }
+
+  function openLightbox(element) {
+    let item;
+    if (element instanceof HTMLImageElement) {
+      item = new Image();
+      item.src = element.currentSrc || element.src;
+      item.alt = element.alt || '';
+    } else if (element instanceof SVGElement) {
+      item = element.cloneNode(true);
+      const box = element.getBoundingClientRect();
+      item.setAttribute('width', String(Math.round(box.width)));
+      item.setAttribute('height', String(Math.round(box.height)));
+      item.style.cssText = '';
+    } else {
+      item = document.createElement('div');
+      item.className = 'lightbox-doc';
+      const table = element.cloneNode(true);
+      table.removeAttribute('style');
+      item.appendChild(table);
+    }
+    for (const el of [item, ...item.querySelectorAll('[id]')]) {
+      if (el.removeAttribute) el.removeAttribute('id');
+    }
+    item.classList.add('lightbox-item');
+    item.draggable = false;
+    stage.textContent = '';
+    stage.appendChild(item);
+    lightboxItem = item;
+    lightboxOpen = true;
+    hideTableButton();
+    if (footnoteOpen) {
+      footnoteOpen = false;
+      post({ type: 'dismissFootnote' });
+    }
+    window.getSelection().removeAllRanges();
+    lightbox.classList.add('open');
+
+    const place = () => {
+      if (lightboxItem !== item) return;
+      fitView = computeFit();
+      view = { ...fitView };
+      applyView();
+      item.classList.add('placed');
+    };
+    if (item instanceof HTMLImageElement && !item.complete) item.addEventListener('load', place, { once: true });
+    else requestAnimationFrame(place);
+  }
+
+  function closeLightbox() {
+    if (!lightboxOpen) return;
+    lightboxOpen = false;
+    lightbox.classList.remove('open');
+    stage.textContent = '';
+    lightboxItem = null;
+  }
+
+  lightbox.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!lightboxItem) return;
+    const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+    zoomAt(Math.exp(-delta * (event.ctrlKey ? 0.01 : 0.002)), event.clientX, event.clientY);
+  }, { passive: false });
+
+  let drag = null;
+  lightbox.addEventListener('mousedown', (event) => {
+    if (event.button !== 0 || event.target === closeButton) return;
+    event.preventDefault();
+    drag = { x: event.clientX, y: event.clientY, startX: view.x, startY: view.y, moved: false };
+  });
+  window.addEventListener('mousemove', (event) => {
+    if (!drag) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+    view.x = drag.startX + dx;
+    view.y = drag.startY + dy;
+    applyView();
+    lightbox.classList.toggle('dragging', drag.moved);
+  });
+  window.addEventListener('mouseup', (event) => {
+    if (!drag) return;
+    const wasClick = !drag.moved;
+    drag = null;
+    lightbox.classList.remove('dragging');
+    if (wasClick && lightboxItem && !lightboxItem.contains(event.target) && event.detail === 1) closeLightbox();
+  });
+
+  lightbox.addEventListener('dblclick', (event) => {
+    if (!lightboxItem || !fitView) return;
+    const atFit = Math.abs(view.scale - fitView.scale) < 0.01;
+    if (atFit) zoomAt((fitView.scale < 1 ? 1 : 2) / view.scale, event.clientX, event.clientY);
+    else { view = { ...fitView }; applyView(); }
+  });
+
+  closeButton.addEventListener('click', closeLightbox);
+
+  window.addEventListener('keydown', (event) => {
+    if (!lightboxOpen) return;
+    const center = [window.innerWidth / 2, window.innerHeight / 2];
+    switch (event.key) {
+      case 'Escape': closeLightbox(); break;
+      case '+': case '=': zoomAt(1.25, ...center); break;
+      case '-': zoomAt(0.8, ...center); break;
+      case '0': if (fitView) { view = { ...fitView }; applyView(); } break;
+      case 'ArrowLeft': view.x += 60; applyView(); break;
+      case 'ArrowRight': view.x -= 60; applyView(); break;
+      case 'ArrowUp': view.y += 60; applyView(); break;
+      case 'ArrowDown': view.y -= 60; applyView(); break;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+
+  window.addEventListener('resize', () => {
+    if (!lightboxOpen || !fitView) return;
+    const atFit = Math.abs(view.scale - fitView.scale) < 0.01;
+    fitView = computeFit();
+    if (atFit) { view = { ...fitView }; applyView(); }
+  });
+
+  function hideTableButton() {
+    hoveredTable = null;
+    tableButton.classList.remove('visible');
+  }
+
+  function showTableButton(table) {
+    hoveredTable = table;
+    const rect = Array.from(table.getClientRects()).find(r => r.width > 0) || table.getBoundingClientRect();
+    const right = paginated ? Math.min(rect.right, rect.left + columnWidth()) : Math.min(rect.right, content.getBoundingClientRect().right);
+    tableButton.style.left = `${Math.max(4, Math.min(window.innerWidth - 32, right - 30))}px`;
+    tableButton.style.top = `${Math.max(4, rect.top + 4)}px`;
+    tableButton.classList.add('visible');
+  }
+
+  content.addEventListener('mouseover', (event) => {
+    if (lightboxOpen) return;
+    const table = event.target instanceof Element ? event.target.closest('table') : null;
+    if (table && content.contains(table)) { if (table !== hoveredTable) showTableButton(table); }
+  });
+  content.addEventListener('mouseleave', (event) => {
+    if (event.relatedTarget !== tableButton) hideTableButton();
+  });
+  content.addEventListener('mouseout', (event) => {
+    if (!hoveredTable) return;
+    const to = event.relatedTarget;
+    if (to === tableButton || (to instanceof Node && hoveredTable.contains(to))) return;
+    hideTableButton();
+  });
+  tableButton.addEventListener('mouseleave', (event) => {
+    if (!(event.relatedTarget instanceof Node && hoveredTable && hoveredTable.contains(event.relatedTarget))) hideTableButton();
+  });
+  tableButton.addEventListener('click', () => { if (hoveredTable) openLightbox(hoveredTable); });
+  window.addEventListener('scroll', () => { if (hoveredTable) hideTableButton(); }, { passive: true });
 
   // --- Search ------------------------------------------------------------------
 
@@ -1101,6 +1369,7 @@
     turnPage,
     scrollToHref,
     scrollToOffset,
+    goToPosition,
     setSearchTerms,
     jumpToSearchResult,
     highlightSelection,

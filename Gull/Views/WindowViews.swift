@@ -57,6 +57,9 @@ struct LibraryWindowView: View {
                 state.showingHome = false
             })
         }
+        .onChange(of: state.showingHome) { _, _ in
+            model.onReadingChange?()
+        }
         .onChange(of: library.activePath, initial: true) { _, path in
             var isDirectory: ObjCBool = false
             let isFolder = path.map { FileManager.default.fileExists(atPath: $0, isDirectory: &isDirectory) } == true
@@ -161,6 +164,12 @@ private struct ReaderChrome: ViewModifier {
                     if settings.showWebServerInToolbar {
                         WebServerToolbarButton()
                     }
+                    Button {
+                        ReadingActivityWindowController.shared.show(nil)
+                    } label: {
+                        Label("阅读统计", systemImage: "chart.bar")
+                    }
+                    .help("查看阅读时长统计（⌥⌘5）")
                     ReadingAppearanceButton(model: model)
                 }
             }

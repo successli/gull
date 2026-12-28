@@ -38,6 +38,41 @@ final class ScrollMapState {
     var map = ScrollMap()
 }
 
+/// 书内跳转历史栈（目录、书内搜索、链接、进度条跳转后可一键返回／前进）。
+nonisolated struct NavigationHistory: Equatable, Sendable {
+    private static let limit = 50
+    private var back: [ReadingPosition] = []
+    private var forward: [ReadingPosition] = []
+
+    var canGoBack: Bool { !back.isEmpty }
+    var canGoForward: Bool { !forward.isEmpty }
+
+    mutating func recordJump(from position: ReadingPosition) {
+        back.append(position)
+        if back.count > Self.limit { back.removeFirst(back.count - Self.limit) }
+        forward.removeAll()
+    }
+
+    mutating func goBack(from current: ReadingPosition) -> ReadingPosition? {
+        guard let target = back.popLast() else { return nil }
+        forward.append(current)
+        if forward.count > Self.limit { forward.removeFirst(forward.count - Self.limit) }
+        return target
+    }
+
+    mutating func goForward(from current: ReadingPosition) -> ReadingPosition? {
+        guard let target = forward.popLast() else { return nil }
+        back.append(current)
+        if back.count > Self.limit { back.removeFirst(back.count - Self.limit) }
+        return target
+    }
+
+    mutating func clear() {
+        back.removeAll()
+        forward.removeAll()
+    }
+}
+
 enum InspectorMode: String, CaseIterable, Identifiable {
     case toc, search
     var id: String { rawValue }
@@ -85,6 +120,8 @@ final class ReaderModel {
     private(set) var isIndexing = false
     private(set) var progressPercent: Int = 0
     private(set) var pdfPageSummary: String?
+    private(set) var history = NavigationHistory()
+    private(set) var showsNavigationHint = false
 
     /// The toolbar popover showing contents, highlights, or search, if any.
     var openPanel: InspectorMode?
@@ -92,9 +129,11 @@ final class ReaderModel {
     var footnote: FootnoteState?
     var searchFocusRequest = 0
 
-
     var isPDF: Bool { phase == .pdf }
     var hasBook: Bool { phase == .reflowable || phase == .pdf }
+    var readyForReading: Bool { isPDF || (phase == .reflowable && rendered) }
+    var canGoBack: Bool { hasBook && history.canGoBack }
+    var canGoForward: Bool { hasBook && history.canGoForward }
 
     @ObservationIgnored let scrollState = ScrollMapState()
     var scrollMap: ScrollMap { scrollState.map }
@@ -114,6 +153,10 @@ final class ReaderModel {
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var tocTargets: [(index: Int, top: Double)] = []
     @ObservationIgnored private var rendered = false
+    @ObservationIgnored private var currentPosition: ReadingPosition?
+    @ObservationIgnored private var lastJumpWasSearch = false
+    @ObservationIgnored private var hintTask: Task<Void, Never>?
+    @ObservationIgnored var onReadingChange: (() -> Void)?
 
     init(standalone: Bool) {
         isStandalone = standalone
@@ -158,6 +201,11 @@ final class ReaderModel {
         pdfPageSummary = nil
         footnote = nil
         highlightKey = ""
+        currentPosition = nil
+        lastJumpWasSearch = false
+        history.clear()
+        hideNavigationHint()
+        onReadingChange?()
         pdf.unload()
         PositionStore.shared.flush()
     }
@@ -226,6 +274,7 @@ final class ReaderModel {
         didLoad(title: Self.looksIntentional(metadataTitle) ? metadataTitle! : title, identifier: identifier, path: url.path)
         phase = .pdf
         pdf.load(document: document, position: PositionStore.shared.position(for: url.path))
+        onReadingChange?()
 
         // Page text for the search index is extracted off the main thread.
         let pageCount = document.pageCount
@@ -283,12 +332,18 @@ final class ReaderModel {
     // MARK: Navigation
 
     func goToToc(_ item: FlatTocItem) {
+        recordJump()
         switch phase {
         case .reflowable: web.scrollToHref(item.href)
         case .pdf: pdf.go(toHref: item.href)
         default: return
         }
         activeTocIndex = item.id
+    }
+
+    /// 拖动或点击章节进度条前记录原位置，支持一键返回。
+    func scrollbarJumpBegan() {
+        recordJump()
     }
 
     func turnPage(_ delta: Int) {
@@ -335,8 +390,78 @@ final class ReaderModel {
 
     // MARK: Web reader events
 
-    func readerRendered() {
+    func readerRendered(token: String? = nil) {
+        if let token, !token.isEmpty, self.token != token { return }
+        guard !rendered else { return }
         rendered = true
+        onReadingChange?()
+    }
+
+    // MARK: 跳转历史（返回 / 前进）
+
+    private func recordJump(search: Bool = false, from position: ReadingPosition? = nil) {
+        defer { lastJumpWasSearch = search }
+        if search && lastJumpWasSearch { return }
+        guard let position = position ?? currentPosition else { return }
+        history.recordJump(from: position)
+        flashNavigationHint()
+    }
+
+    func readerJumped(from position: ReadingPosition) {
+        recordJump(from: position)
+    }
+
+    func goBack() {
+        guard let current = currentPosition, let target = history.goBack(from: current) else { return }
+        lastJumpWasSearch = false
+        go(to: target)
+        flashNavigationHint()
+    }
+
+    func goForward() {
+        guard let current = currentPosition, let target = history.goForward(from: current) else { return }
+        lastJumpWasSearch = false
+        go(to: target)
+        flashNavigationHint()
+    }
+
+    private func go(to position: ReadingPosition) {
+        switch phase {
+        case .reflowable: web.go(to: position)
+        case .pdf: pdf.go(to: position)
+        default: break
+        }
+    }
+
+    func flashNavigationHint() {
+        guard history.canGoBack || history.canGoForward else {
+            hideNavigationHint()
+            return
+        }
+        showsNavigationHint = true
+        scheduleHintHide()
+    }
+
+    func navigationHintHovered(_ hovering: Bool) {
+        if hovering {
+            hintTask?.cancel()
+        } else if showsNavigationHint {
+            scheduleHintHide()
+        }
+    }
+
+    func hideNavigationHint() {
+        hintTask?.cancel()
+        if showsNavigationHint { showsNavigationHint = false }
+    }
+
+    private func scheduleHintHide() {
+        hintTask?.cancel()
+        hintTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            self?.showsNavigationHint = false
+        }
     }
 
     func readerLayout(height: Double, viewport: Double, targets: [(index: Int, top: Double)], chapters: [(id: String, top: Double)]) {
@@ -366,6 +491,7 @@ final class ReaderModel {
         }
         let newPercent = Int((min(1, max(0, position.progress)) * 100).rounded())
         if newPercent != progressPercent { progressPercent = newPercent }
+        currentPosition = position
         updateActiveToc()
         if rendered, let filePath { PositionStore.shared.setPosition(position, for: filePath) }
     }
@@ -384,7 +510,7 @@ final class ReaderModel {
 
     // MARK: PDF reader events
 
-    func pdfScrolled(map: ScrollMap, activeToc: Int?) {
+    func pdfScrolled(map: ScrollMap, activeToc: Int?, position: ReadingPosition? = nil) {
         if map != scrollState.map {
             scrollState.map = map
             let hasSegments = !map.segments.isEmpty
@@ -396,6 +522,7 @@ final class ReaderModel {
         if newPercent != progressPercent { progressPercent = newPercent }
         let summary = pdf.currentPageSummary
         if summary != pdfPageSummary { pdfPageSummary = summary }
+        if let position { currentPosition = position }
     }
 
     // MARK: Search
@@ -431,6 +558,7 @@ final class ReaderModel {
     }
 
     func openSearchResult(_ result: SearchIndex.Result) {
+        recordJump(search: true)
         if let idx = searchResults.firstIndex(where: { $0.id == result.id }) {
             activeSearchIndex = idx
         }

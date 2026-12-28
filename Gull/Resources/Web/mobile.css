@@ -2026,6 +2026,8 @@ mark.gull-hl {
 
 .zlib-card {
   display: flex;
+  /* 允许底部展开区整行换行铺满卡片 */
+  flex-wrap: wrap;
   gap: 10px;
   padding: 10px;
   border: 1px solid var(--border);
@@ -2120,6 +2122,134 @@ mark.gull-hl {
   background: var(--surface-muted);
   color: var(--text-secondary);
   cursor: default;
+}
+
+/* 卡片操作区：下载按钮与「详情与书评」轻按钮上下排列，不挤压右侧书籍信息 */
+.zlib-actions {
+  flex: none;
+  align-self: flex-end;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.zlib-detail-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.zlib-detail-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* 展开后解除搜索摘要的两行截断，完整简介直接显示在原位，不与展开区重复 */
+.zlib-card.is-expanded .zlib-desc {
+  display: block;
+  -webkit-line-clamp: none;
+  overflow: visible;
+}
+
+/* 展开区：独占一整行，长 ISBN、长词与书评正文一律允许断行，390px 下零横向溢出 */
+.zlib-expand {
+  flex: 0 0 100%;
+  min-width: 0;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.zlib-expand[hidden] {
+  display: none;
+}
+.zlib-expand-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.zlib-expand-meta:empty {
+  display: none;
+}
+.zlib-expand-meta .zlib-tag {
+  white-space: normal;
+}
+.zlib-expand-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.zlib-expand-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.zlib-expand-error .zlib-expand-note {
+  flex: 1;
+  min-width: 0;
+}
+.zlib-retry-btn {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.zlib-comments {
+  margin-top: 8px;
+}
+.zlib-comments-title {
+  margin-bottom: 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.zlib-comment-item {
+  padding: 6px 0;
+}
+.zlib-comment-item + .zlib-comment-item {
+  border-top: 1px solid var(--border);
+}
+/* 回复楼层：左侧细竖线缩进 */
+.zlib-comment-reply {
+  margin-top: 6px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+}
+.zlib-comment-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.zlib-comment-name {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.zlib-comment-date {
+  font-variant-numeric: tabular-nums;
+}
+.zlib-comment-body {
+  margin-top: 1px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  white-space: pre-wrap;
 }
 
 .zlib-pager {

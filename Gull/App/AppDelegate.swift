@@ -47,6 +47,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // 网页服务无视「启用网页服务」偏好直接拉起，保证 :8789 立即可用。
             WebServer.shared.start()
         } else {
+            let workspace = NSWorkspace.shared.notificationCenter
+            for event in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                          NSWorkspace.sessionDidResignActiveNotification] {
+                workspace.addObserver(self, selector: #selector(suspendReading(_:)), name: event, object: nil)
+            }
+            for event in [NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+                workspace.addObserver(self, selector: #selector(resumeReading(_:)), name: event, object: nil)
+            }
             if !openedBookAtLaunch { showLibrary() }
             AppUpdater.shared.start()
             WebServer.shared.startIfEnabled()
@@ -70,7 +78,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
+    @objc private func suspendReading(_ notification: Notification) {
+        ReadingTracker.shared.suspend()
+    }
+
+    @objc private func resumeReading(_ notification: Notification) {
+        (NSApp.keyWindow?.windowController as? ReaderWindowController)?.updateReading()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if !isHeadless { resumeReading(notification) }
+    }
+
+    func applicationWillResignActive(_ notification: Notification) {
+        if !isHeadless { ReadingTracker.shared.stop() }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        if !isHeadless {
+            ReadingTracker.shared.stop()
+            ReadingActivityWindowController.shared.saveFrameIfOpen()
+        }
         WebServer.shared.stop()
         LibraryStore.shared.flush()
         HighlightStore.shared.flush()
@@ -181,6 +209,7 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
 
         super.init(window: window)
         window.delegate = self
+        model.onReadingChange = { [weak self] in self?.updateReading() }
 
         switch kind {
         case .library:
@@ -201,11 +230,25 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func updateReading() {
+        guard !AppDelegate.shared.isHeadless, window?.isKeyWindow == true, NSApp.isActive else { return }
+        let isViewingBook = (kind != .library || !state.showingHome) && model.readyForReading && !model.highlightKey.isEmpty
+        guard isViewingBook else {
+            ReadingTracker.shared.stop()
+            return
+        }
+        ReadingTracker.shared.start(key: model.highlightKey, title: model.title)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { updateReading() }
+    func windowDidResignKey(_ notification: Notification) { ReadingTracker.shared.stop() }
+
     func windowWillClose(_ notification: Notification) {
         if case .book = kind {
             model.close()
             onClose?()
         }
+        ReadingTracker.shared.stop()
         PositionStore.shared.flush()
     }
 
@@ -225,6 +268,8 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
         state.showingHome = false
         model.focusSearch()
     }
+    @objc func goBackCommand(_ sender: Any?) { model.goBack() }
+    @objc func goForwardCommand(_ sender: Any?) { model.goForward() }
     @objc func lookUpSelectionCommand(_ sender: Any?) { model.lookUpSelection() }
 
     @objc func importBooksCommand(_ sender: Any?) { LibraryStore.shared.importBooksFromPanel(window: window) }
@@ -248,6 +293,10 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
             return kind == .library
         case #selector(lookUpSelectionCommand(_:)), #selector(findInBook(_:)), #selector(showContents(_:)):
             return model.hasBook && !state.showingHome
+        case #selector(goBackCommand(_:)):
+            return model.canGoBack && !state.showingHome
+        case #selector(goForwardCommand(_:)):
+            return model.canGoForward && !state.showingHome
         case #selector(biggerText(_:)), #selector(smallerText(_:)):
             return model.hasBook && !model.isPDF
         case #selector(toggleChapterScrollbar(_:)):

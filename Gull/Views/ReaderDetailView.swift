@@ -56,12 +56,26 @@ struct ReaderDetailView: View {
                         }
                     }
                     if showsScrollbar {
-                        ChapterScrollbarContainer(scrollState: model.scrollState) { model.scrollTo(offset: $0) }
+                        ChapterScrollbarContainer(
+                            scrollState: model.scrollState,
+                            onJumpBegan: { model.scrollbarJumpBegan() },
+                            onJump: { model.scrollTo(offset: $0) }
+                        )
                             .padding(.vertical, 12)
                             .padding(.trailing, 8)
                     }
                 }
             }
+            // 跳转后浮现的「返回 / 前进」轻胶囊，位于底部控制条上方且不遮挡
+            .overlay(alignment: .bottom) {
+                if model.hasBook, model.showsNavigationHint {
+                    NavigationHint(model: model)
+                        .padding(.bottom, hoverBottomBar ? 62 : 34)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        .onHover { model.navigationHintHovered($0) }
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: model.showsNavigationHint)
             // 底部柔和鼠标控制条：靠近底部浮现，移开自动淡出，全程鼠标点击即可切章/切模式/收侧栏
             .overlay(alignment: .bottom) {
                 if model.hasBook {
@@ -345,24 +359,71 @@ private struct FootnoteOverlay: View {
     }
 }
 
+// MARK: - 跳转历史返回 / 前进胶囊
+
+/// 目录、搜索、文内链接或进度条跳转后短暂浮现的胶囊，全鼠标一键返回刚才的位置（⌘[ / ⌘]）。
+private struct NavigationHint: View {
+    @Bindable var model: ReaderModel
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button { model.goBack() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.backward")
+                    Text("返回刚才位置")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .contentShape(Capsule())
+            }
+            .disabled(!model.canGoBack)
+            .opacity(model.canGoBack ? 1 : 0.35)
+            .help("返回刚才阅读位置（⌘[）")
+
+            Divider().frame(height: 14)
+
+            Button { model.goForward() } label: {
+                HStack(spacing: 4) {
+                    Text("前进")
+                    Image(systemName: "chevron.forward")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .contentShape(Capsule())
+            }
+            .disabled(!model.canGoForward)
+            .opacity(model.canGoForward ? 1 : 0.35)
+            .help("前进到跳转后位置（⌘]）")
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 12, weight: .medium))
+        .padding(.horizontal, 4)
+        .adaptiveGlassCapsule(interactive: true)
+        .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+    }
+}
+
 // MARK: - 右侧章节进度条
 
 /// 章节进度条的隔离层：只有它读取滚动图，滚动时就只有这一小块重绘，
 /// 外层的 `ReaderDetailView` 与阅读区不跟着刷新。
 private struct ChapterScrollbarContainer: View {
     let scrollState: ScrollMapState
+    let onJumpBegan: () -> Void
     let onJump: (Double) -> Void
 
     var body: some View {
-        ChapterScrollbar(map: scrollState.map, onJump: onJump)
+        ChapterScrollbar(map: scrollState.map, onJumpBegan: onJumpBegan, onJump: onJump)
     }
 }
 
 struct ChapterScrollbar: View {
     let map: ScrollMap
+    var onJumpBegan: () -> Void = {}
     let onJump: (Double) -> Void
 
     @State private var hover: (title: String, y: CGFloat)?
+    @State private var isDragging = false
 
     private struct Bar {
         var y: CGFloat
@@ -438,9 +499,15 @@ struct ChapterScrollbar: View {
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                if !isDragging {
+                    isDragging = true
+                    onJumpBegan()
+                }
                 guard let target = bar(at: value.location.y, in: bars) else { return }
                 let within = max(0, min(1, Double((value.location.y - target.y) / max(target.height, 1))))
                 onJump(target.top + target.span * within)
+            }.onEnded { _ in
+                isDragging = false
             })
             .onContinuousHover { phase in
                 switch phase {

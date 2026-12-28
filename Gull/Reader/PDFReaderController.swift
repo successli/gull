@@ -21,7 +21,7 @@ final class PDFReaderController: NSObject {
     nonisolated(unsafe) private var scrollObserver: NSObjectProtocol?
     private var restoring = false
 
-    private static let pdfUnitMarker = "pdf-unit"
+    static let pdfUnitMarker = "pdf-unit"
 
     init(model: ReaderModel) {
         self.model = model
@@ -254,10 +254,19 @@ final class PDFReaderController: NSObject {
 
         lastScrollReportTime = ProcessInfo.processInfo.systemUptime
         let maxTop = max(0.0001, pageCount - map.viewportHeight)
-        model.pdfScrolled(map: map, activeToc: active)
-        PositionStore.shared.setPosition(
-            ReadingPosition(progress: min(1, top / maxTop), chapterId: Self.pdfUnitMarker, ratio: top),
-            for: model.filePath ?? "")
+        let position = ReadingPosition(progress: min(1, top / maxTop), chapterId: Self.pdfUnitMarker, ratio: top)
+        model.pdfScrolled(map: map, activeToc: active, position: position)
+        PositionStore.shared.setPosition(position, for: model.filePath ?? "")
+    }
+
+    /// 跳回历史记录的 PDF 位置（返回 / 前进）。
+    func go(to position: ReadingPosition) {
+        guard let document = pdfView.document else { return }
+        if position.chapterId == Self.pdfUnitMarker, let unit = position.ratio {
+            scrollTo(unit: unit)
+        } else {
+            scrollTo(unit: position.progress * Double(document.pageCount))
+        }
     }
 
     // MARK: Zoom

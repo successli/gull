@@ -2674,6 +2674,9 @@ const zlib = {
   seq: 0,
   downloading: new Set(),
   bookIds: new Map(),
+  // 书籍详情与读者书评按 Z-Library 书籍 ID 缓存，卡片收起后再展开不重复请求
+  detailCache: new Map(),
+  commentsCache: new Map(),
 };
 
 function showZLibError(message) {
@@ -2812,7 +2815,7 @@ async function downloadZLibBook(book, btn) {
     const directory = zlib.directories.length > 1 ? $('zlib-dir-select').value : '';
     const data = await api('/api/zlib/download', {
       method: 'POST',
-      body: JSON.stringify({ id: book.id, name: book.name || '', directory }),
+      body: JSON.stringify({ id: book.id, hash: book.hash || '', name: book.name || '', directory }),
     });
     zlib.bookIds.set(book.id, data.bookId || '');
     showZLibNotice('已下载入库');
@@ -2824,6 +2827,168 @@ async function downloadZLibBook(book, btn) {
   } finally {
     zlib.downloading.delete(book.id);
     applyZLibButtonState(btn, book.id);
+  }
+}
+
+// 卡片内联展开区：元数据标签、读者书评依次全宽排列，不嵌套 dialog，避免 iOS Safari 弹窗冲突
+function createZLibExpand() {
+  const box = document.createElement('div');
+  box.className = 'zlib-expand';
+  box.hidden = true;
+  const meta = document.createElement('div');
+  meta.className = 'zlib-expand-meta';
+  const comments = document.createElement('div');
+  comments.className = 'zlib-comments';
+  box.append(meta, comments);
+  return { box, meta, comments };
+}
+
+function makeZLibExpandNote(message) {
+  const note = document.createElement('p');
+  note.className = 'zlib-expand-note';
+  note.textContent = message;
+  return note;
+}
+
+// 失败提示加「重试」按钮；retry 只重拉本次失败的板块
+function makeZLibExpandError(message, retry) {
+  const wrap = document.createElement('div');
+  wrap.className = 'zlib-expand-error';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'zlib-retry-btn';
+  btn.textContent = '重试';
+  btn.addEventListener('click', retry);
+  wrap.append(makeZLibExpandNote(message), btn);
+  return wrap;
+}
+
+// 用详情数据补全元数据标签，全部走 textContent
+function renderZLibDetail(ctx, detail) {
+  ctx.expand.meta.textContent = '';
+  const tags = [];
+  if (detail.publisher) tags.push(detail.publisher);
+  if (detail.pages) tags.push(`${detail.pages} 页`);
+  if (detail.isbn) tags.push(`ISBN ${detail.isbn}`);
+  if (detail.rating) tags.push(`评分 ${detail.rating}`);
+  if (detail.series) tags.push(detail.series);
+  tags.forEach((text) => ctx.expand.meta.appendChild(makeZLibTag(text)));
+
+  const description = typeof detail.description === 'string' ? detail.description.trim() : '';
+  if (description) {
+    if (!ctx.desc) {
+      ctx.desc = document.createElement('p');
+      ctx.desc.className = 'zlib-desc';
+      ctx.info.appendChild(ctx.desc);
+    }
+    ctx.desc.textContent = description;
+  }
+}
+
+function createZLibCommentNode(comment, isReply) {
+  const item = document.createElement('div');
+  item.className = isReply ? 'zlib-comment-reply' : 'zlib-comment-item';
+  const head = document.createElement('div');
+  head.className = 'zlib-comment-head';
+  const name = document.createElement('span');
+  name.className = 'zlib-comment-name';
+  name.textContent = String(comment.userName || '').trim() || '读者';
+  head.appendChild(name);
+  if (comment.date) {
+    const date = document.createElement('span');
+    date.className = 'zlib-comment-date';
+    date.textContent = String(comment.date);
+    head.appendChild(date);
+  }
+  const body = document.createElement('div');
+  body.className = 'zlib-comment-body';
+  body.textContent = comment.text || '';
+  item.append(head, body);
+  return item;
+}
+
+// 渲染读者书评：标题带总数，主评在上、回复缩进在下
+function renderZLibComments(container, data) {
+  container.textContent = '';
+  const threads = Array.isArray(data.threads) ? data.threads : [];
+  const count = Number.isFinite(data.count) ? data.count : threads.length;
+  const title = document.createElement('div');
+  title.className = 'zlib-comments-title';
+  title.textContent = `读者书评（${count}）`;
+  container.appendChild(title);
+
+  let hint = '';
+  if (data.commentsDisabled === true) hint = '该书已关闭评论';
+  else if (!threads.length) hint = '暂无读者书评';
+  if (hint) {
+    container.appendChild(makeZLibExpandNote(hint));
+    return;
+  }
+  for (const thread of threads) {
+    if (!thread || !thread.comment) continue;
+    const item = createZLibCommentNode(thread.comment, false);
+    for (const reply of (Array.isArray(thread.replies) ? thread.replies : [])) {
+      if (reply) item.appendChild(createZLibCommentNode(reply, true));
+    }
+    container.appendChild(item);
+  }
+}
+
+// 拉取详情与书评并渲染；详情与书评各自计次，重试一侧不会丢弃另一侧正在返回的结果
+async function loadZLibExpand(book, ctx, parts = { detail: true, comments: true }) {
+  const { expand } = ctx;
+  const id = book.id;
+  const wantsDetail = parts.detail === true && Boolean(book.hash);
+  const wantsComments = parts.comments === true;
+  const cachedDetail = zlib.detailCache.get(id);
+  const cachedComments = zlib.commentsCache.get(id);
+  const params = (extra) => new URLSearchParams({ id, ...extra }).toString();
+
+  if (wantsDetail) {
+    if (cachedDetail) {
+      renderZLibDetail(ctx, cachedDetail);
+    } else {
+      const seq = ++ctx.detailSeq;
+      expand.meta.textContent = '';
+      expand.meta.appendChild(makeZLibExpandNote('详情加载中…'));
+      api('/api/zlib/detail?' + params({ hash: book.hash }))
+        .then((data) => {
+          if (!data || typeof data.book !== 'object' || !data.book) throw new Error('书籍详情数据为空');
+          zlib.detailCache.set(id, data.book);
+          if (seq === ctx.detailSeq) renderZLibDetail(ctx, data.book);
+        })
+        .catch((err) => {
+          if (seq !== ctx.detailSeq) return;
+          expand.meta.textContent = '';
+          expand.meta.appendChild(makeZLibExpandError(
+            `书籍详情加载失败：${err.message || '请稍后重试'}`,
+            () => loadZLibExpand(book, ctx, { detail: true, comments: false }),
+          ));
+        });
+    }
+  }
+
+  if (wantsComments) {
+    if (cachedComments) {
+      renderZLibComments(expand.comments, cachedComments);
+    } else {
+      const seq = ++ctx.commentsSeq;
+      expand.comments.textContent = '';
+      expand.comments.appendChild(makeZLibExpandNote('书评加载中…'));
+      api('/api/zlib/comments?' + params({}))
+        .then((data) => {
+          zlib.commentsCache.set(id, data);
+          if (seq === ctx.commentsSeq) renderZLibComments(expand.comments, data);
+        })
+        .catch((err) => {
+          if (seq !== ctx.commentsSeq) return;
+          expand.comments.textContent = '';
+          expand.comments.appendChild(makeZLibExpandError(
+            `书评加载失败：${err.message || '请稍后重试'}`,
+            () => loadZLibExpand(book, ctx, { detail: false, comments: true }),
+          ));
+        });
+    }
   }
 }
 
@@ -2867,8 +3032,9 @@ function createZLibCard(book) {
   if (book.year) meta.appendChild(makeZLibTag(book.year));
   if (book.language) meta.appendChild(makeZLibTag(book.language));
   if (meta.childElementCount) info.appendChild(meta);
+  let desc = null;
   if (book.description) {
-    const desc = document.createElement('p');
+    desc = document.createElement('p');
     desc.className = 'zlib-desc';
     desc.textContent = book.description;
     info.appendChild(desc);
@@ -2889,7 +3055,27 @@ function createZLibCard(book) {
     }
   });
 
-  card.append(cover, info, btn);
+  // 「详情与书评」：卡片内联展开，首次展开才请求，之后复用缓存
+  const expand = createZLibExpand();
+  const ctx = { expand, info, desc, detailSeq: 0, commentsSeq: 0 };
+  const detailBtn = document.createElement('button');
+  detailBtn.type = 'button';
+  detailBtn.className = 'zlib-detail-btn';
+  detailBtn.setAttribute('aria-expanded', 'false');
+  detailBtn.textContent = '详情与书评';
+  detailBtn.addEventListener('click', () => {
+    const nextExpanded = expand.box.hidden;
+    expand.box.hidden = !nextExpanded;
+    card.classList.toggle('is-expanded', nextExpanded);
+    detailBtn.setAttribute('aria-expanded', String(nextExpanded));
+    detailBtn.textContent = nextExpanded ? '收起' : '详情与书评';
+    if (nextExpanded) loadZLibExpand(book, ctx);
+  });
+
+  const actions = document.createElement('div');
+  actions.className = 'zlib-actions';
+  actions.append(btn, detailBtn);
+  card.append(cover, info, actions, expand.box);
   return card;
 }
 

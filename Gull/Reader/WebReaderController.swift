@@ -62,6 +62,7 @@ final class WebReaderController: NSObject, WKNavigationDelegate, WKScriptMessage
             if let ratio = position.ratio { positionValue["ratio"] = ratio }
         }
         let config: [String: Any] = [
+            "token": token,
             "contentURL": ResourceURL.content(token: token),
             "position": positionValue,
             "highlights": [] as [[String: Any]],
@@ -104,6 +105,12 @@ final class WebReaderController: NSObject, WKNavigationDelegate, WKScriptMessage
     func turnPage(_ delta: Int) { call("Gull.turnPage(delta)", ["delta": delta]) }
     func scrollToHref(_ href: String) { call("Gull.scrollToHref(href, null)", ["href": href]) }
     func scrollTo(offset: Double) { call("Gull.scrollToOffset(top)", ["top": offset]) }
+    func go(to position: ReadingPosition) {
+        var value: [String: Any] = ["progress": position.progress]
+        if let chapterId = position.chapterId { value["chapterId"] = chapterId }
+        if let ratio = position.ratio { value["ratio"] = ratio }
+        call("Gull.goToPosition(position)", ["position": value])
+    }
     func setSearchTerms(_ terms: [String]) { call("Gull.setSearchTerms(terms)", ["terms": terms]) }
     func highlightSelection() { call("Gull.highlightSelection()") }
     func removeHighlight(_ id: String) { call("Gull.removeHighlight(id)", ["id": id]) }
@@ -210,7 +217,14 @@ final class WebReaderController: NSObject, WKNavigationDelegate, WKScriptMessage
                 call("Gull.load(config)", ["config": pendingLoad])
             }
         case "rendered":
-            model.readerRendered()
+            model.readerRendered(token: body["token"] as? String)
+        case "jumped":
+            if let from = body["from"] as? [String: Any] {
+                let progress = (from["progress"] as? NSNumber)?.doubleValue ?? 0
+                let chapterId = from["chapterId"] as? String
+                let ratio = (from["ratio"] as? NSNumber)?.doubleValue
+                model.readerJumped(from: ReadingPosition(progress: progress, chapterId: chapterId, ratio: ratio))
+            }
         case "layout":
             let targets = (body["targets"] as? [[String: Any]] ?? []).compactMap { item -> (Int, Double)? in
                 guard let index = (item["index"] as? NSNumber)?.intValue,

@@ -96,6 +96,12 @@ enum MainMenu {
         menu.addItem(item("目录", #selector(ReaderWindowController.showContents(_:)), "1", [.command, .option]))
         menu.addItem(item("书内搜索", #selector(ReaderWindowController.findInBook(_:)), "2", [.command, .option]))
         menu.addItem(.separator())
+        menu.addItem(item("返回刚才位置", #selector(ReaderWindowController.goBackCommand(_:)), "["))
+        menu.addItem(item("前进到跳转位置", #selector(ReaderWindowController.goForwardCommand(_:)), "]"))
+        menu.addItem(.separator())
+        menu.addItem(item("阅读统计…", #selector(ReadingActivityWindowController.show(_:)), "5",
+                          [.command, .option], target: ReadingActivityWindowController.shared))
+        menu.addItem(.separator())
         menu.addItem(item("增大字号", #selector(ReaderWindowController.biggerText(_:)), "+"))
         menu.addItem(item("减小字号", #selector(ReaderWindowController.smallerText(_:)), "-"))
         menu.addItem(item("双页翻书模式", #selector(ReaderWindowController.togglePaginated(_:)), "p", [.command, .control]))

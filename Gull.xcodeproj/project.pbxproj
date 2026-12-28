@@ -39,6 +39,11 @@
 		F10000030000000000000003 /* ZLibraryCredentials.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000030000000000000003 /* ZLibraryCredentials.swift */; };
 		F10000040000000000000004 /* ZLibraryClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000040000000000000004 /* ZLibraryClient.swift */; };
 		F10000050000000000000005 /* ZLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000050000000000000005 /* ZLibraryTests.swift */; };
+		F10000060000000000000006 /* ReadingHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000060000000000000006 /* ReadingHistory.swift */; };
+		F10000070000000000000007 /* ReadingReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000070000000000000007 /* ReadingReport.swift */; };
+		F10000080000000000000008 /* ReadingActivityWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000080000000000000008 /* ReadingActivityWindow.swift */; };
+		F10000090000000000000009 /* ReadingActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000090000000000000009 /* ReadingActivityView.swift */; };
+		F10000100000000000000010 /* ReadingActivityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000100000000000000010 /* ReadingActivityTests.swift */; };
 		96BD1E644B4B9323DBD72512 /* ZipArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160220EA5CFEE09B0DB52D7F /* ZipArchive.swift */; };
 		ADC60C6C6D6890052D5E4864 /* EPUBParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C59272F1EC3D3432BAAD658 /* EPUBParser.swift */; };
 		B367C69929B84626998D5A86 /* CoverService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2849EFCCC3B172A02375A23F /* CoverService.swift */; };
@@ -88,6 +93,11 @@
 		F20000030000000000000003 /* ZLibraryCredentials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZLibraryCredentials.swift; sourceTree = "<group>"; };
 		F20000040000000000000004 /* ZLibraryClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZLibraryClient.swift; sourceTree = "<group>"; };
 		F20000050000000000000005 /* ZLibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZLibraryTests.swift; sourceTree = "<group>"; };
+		F20000060000000000000006 /* ReadingHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingHistory.swift; sourceTree = "<group>"; };
+		F20000070000000000000007 /* ReadingReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingReport.swift; sourceTree = "<group>"; };
+		F20000080000000000000008 /* ReadingActivityWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingActivityWindow.swift; sourceTree = "<group>"; };
+		F20000090000000000000009 /* ReadingActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingActivityView.swift; sourceTree = "<group>"; };
+		F20000100000000000000010 /* ReadingActivityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingActivityTests.swift; sourceTree = "<group>"; };
 		758636935D52A2008BEC8460 /* Storage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Storage.swift; sourceTree = "<group>"; };
 		78DA437DDBB25E1C2682385F /* HighlightStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighlightStore.swift; sourceTree = "<group>"; };
 		7A29D30A5738D96917E64933 /* AboutWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutWindow.swift; sourceTree = "<group>"; };
@@ -126,6 +136,7 @@
 			children = (
 				50E5C7A763E268B3F98A10AE /* GullTests.swift */,
 				F20000050000000000000005 /* ZLibraryTests.swift */,
+				F20000100000000000000010 /* ReadingActivityTests.swift */,
 			);
 			path = GullTests;
 			sourceTree = "<group>";
@@ -159,6 +170,7 @@
 				3B4C5D6E7F8091A2B3C4D5E6 /* WebServer.swift */,
 				7100135A790BA9D3A784DEE7 /* MainMenu.swift */,
 				5AB120BF8EE8230056A1C850 /* SettingsWindow.swift */,
+				F20000080000000000000008 /* ReadingActivityWindow.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -175,6 +187,8 @@
 				713FFECBA9ECF228B5396A9A /* SearchIndex.swift */,
 				B2C3D4E5F60718293A4B5C6D /* ZLibService.swift */,
 				758636935D52A2008BEC8460 /* Storage.swift */,
+				F20000060000000000000006 /* ReadingHistory.swift */,
+				F20000070000000000000007 /* ReadingReport.swift */,
 			);
 			path = Model;
 			sourceTree = "<group>";
@@ -198,6 +212,7 @@
 				54C2E4A82F1EE4879D370E95 /* ReaderDetailView.swift */,
 				3D5BF7E6D615C47A85CB2652 /* WindowViews.swift */,
 				D4E5F60718293A4B5C6D7E8F /* ZLibSheetView.swift */,
+				F20000090000000000000009 /* ReadingActivityView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -377,6 +392,10 @@
 				F10000020000000000000002 /* ZLibraryCookies.swift in Sources */,
 				F10000030000000000000003 /* ZLibraryCredentials.swift in Sources */,
 				F10000040000000000000004 /* ZLibraryClient.swift in Sources */,
+				F10000060000000000000006 /* ReadingHistory.swift in Sources */,
+				F10000070000000000000007 /* ReadingReport.swift in Sources */,
+				F10000080000000000000008 /* ReadingActivityWindow.swift in Sources */,
+				F10000090000000000000009 /* ReadingActivityView.swift in Sources */,
 				EC80FE9821562884AB37D838 /* SettingsWindow.swift in Sources */,
 				88AAC2B1CA1F86A066E8C4EB /* Storage.swift in Sources */,
 				3DE36E5F31180D84040D183A /* WebReaderController.swift in Sources */,
@@ -393,6 +412,7 @@
 			files = (
 				3200E7B00676B2DF06FD4303 /* GullTests.swift in Sources */,
 				F10000050000000000000005 /* ZLibraryTests.swift in Sources */,
+				F10000100000000000000010 /* ReadingActivityTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
